@@ -113,7 +113,7 @@ function mountMap(extra = {}) {
 test('six map layers use one north-up metric transform, clip holes, toggle independently',async()=>{
   const f=mountMap();await flush()
   const buttons=f.all().filter(n=>n.type==='button')
-  assert.equal(buttons.length,8)
+  assert.equal(buttons.length,10)
   assert.ok(buttons.some(n=>f.text(n).includes('已完成作业区域')))
   const image=f.all().find(n=>n.type==='image'&&n.props['data-layer']==='completed')
   assert.equal(image.props.x,210);assert.equal(image.props.y,35)
@@ -171,7 +171,13 @@ test('sequence compacts dense straight samples while preserving bends and revers
 
 const displayOrder={state:'READY',rows:[
   {visit:1,start:{x:1,y:1},end:{x:9,y:1}},
-  {visit:2,start:{x:9,y:3},end:{x:1,y:3}}],retracing_state:'READY',retraced_lines:[[{x:4,y:1},{x:7,y:1}]]}
+  {visit:2,start:{x:9,y:3},end:{x:1,y:3}}],
+  path_segments:[
+    {working:true,points:[{x:1,y:1},{x:9,y:1}]},
+    {working:false,points:[{x:9,y:1},{x:9,y:3}]},
+    {working:true,points:[{x:9,y:3},{x:1,y:3}]}],
+  retracing_state:'READY',retraced_lines:[[{x:4,y:1},{x:7,y:1}]],
+  retraced_work_lines:[[{x:4,y:1},{x:7,y:1}]],retraced_non_work_lines:[]}
 test('real SVG shows traversal colours, real visit numbers and partial retrace in red, independently toggled',async()=>{
   const reference={frame_id:'map',count:4,fingerprint:'saved-a',points:[{x:1,y:1},{x:9,y:1},{x:9,y:3},{x:1,y:3}],path_order:displayOrder}
   const before=JSON.stringify(reference)
@@ -189,9 +195,40 @@ test('real SVG shows traversal colours, real visit numbers and partial retrace i
   assert.ok(f.all().some(n=>n.props['data-layer']==='retraced'))
   buttons.find(n=>f.text(n).includes('重走路径')).props.onClick();await flush()
   assert.equal(f.all().filter(n=>n.props['data-layer']==='retraced').length,0)
-  buttons.find(n=>f.text(n).includes('规划作业路径')).props.onClick();await flush()
-  assert.equal(f.all().filter(n=>n.props['data-layer']==='reference-sequence').length,0)
+  buttons.find(n=>f.text(n)==='作业路径').props.onClick();await flush()
+  assert.equal(f.all().filter(n=>n.props['data-layer']==='work-path').length,0)
+  assert.ok(f.all().some(n=>n.props['data-layer']==='non-work-path'))
+  buttons.find(n=>f.text(n)==='非作业路径').props.onClick();await flush()
+  assert.equal(f.all().filter(n=>n.props['data-layer']==='non-work-path').length,0)
   assert.equal(JSON.stringify(reference),before)
+  f.app.unmount()
+})
+
+test('hybrid work and transit layers follow implement flags and filter red overlays independently',async()=>{
+  const order=JSON.parse(JSON.stringify(displayOrder))
+  const pca={angle_rad:0,significance:1,centroid:[5,5]}
+  order.hybrid={safe:[],unreachable:[],unreachable_target:[],global_pca:pca,cells:[],actions:[
+    {id:1,type:'PERIMETER',implement_on:true,start:{x:1,y:1},end:{x:9,y:1}},
+    {id:2,type:'TURN',implement_on:false,start:{x:9,y:1},end:{x:9,y:1}},
+    {id:3,type:'TRANSIT',implement_on:false,start:{x:9,y:1},end:{x:9,y:3}},
+    {id:4,type:'OBSTACLE',implement_on:true,start:{x:9,y:3},end:{x:1,y:3}},
+  ]}
+  const f=mountMap({showLivePath:false,savedReference:{frame_id:'map',count:4,fingerprint:'saved-a',
+    points:[{x:1,y:1},{x:9,y:1},{x:9,y:3},{x:1,y:3}],path_order:order}})
+  await flush()
+  const layer=name=>f.all().find(n=>n.props['data-layer']===name)
+  assert.equal(layer('work-path').children.filter(n=>n.type==='polyline').length,2)
+  assert.equal(layer('non-work-path').children.filter(n=>n.type==='polyline').length,1)
+  assert.equal(layer('non-work-path').children.find(n=>n.type==='polyline').props['stroke-dasharray'],'6 4')
+  const button=name=>f.all().find(n=>n.type==='button'&&f.text(n)===name)
+  button('作业路径').props.onClick();await flush()
+  assert.equal(layer('work-path'),undefined)
+  assert.ok(layer('non-work-path'))
+  assert.equal(layer('row-order'),undefined)
+  assert.equal(layer('retraced').children.filter(n=>n.type==='polyline').length,0)
+  button('作业路径').props.onClick();button('非作业路径').props.onClick();await flush()
+  assert.ok(layer('work-path'));assert.equal(layer('non-work-path'),undefined)
+  assert.equal(layer('retraced').children.filter(n=>n.type==='polyline').length,1)
   f.app.unmount()
 })
 

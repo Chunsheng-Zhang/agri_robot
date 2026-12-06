@@ -6,6 +6,7 @@ import { numberText } from '../../composables/useRealtime'
 const props = defineProps<{ run: Run }>()
 const result = computed(() => props.run.optimization)
 const selected = computed(() => result.value?.selected)
+const hybrid = computed(() => result.value?.policy === 'HYBRID_COVERAGE')
 const pointTurn = computed(() => result.value?.turn_mode === 'POINT_TURN')
 const nativeTsp = computed(() => result.value?.policy === 'POINT_TURN_NATIVE_TSP')
 const fourObjectives = computed(() => result.value?.weights?.turns != null)
@@ -25,7 +26,50 @@ const names: Record<string,string> = {TSP:'原生TSP',BOUSTROPHEDON:'牛耕',SNA
     <p v-if="run.source_plan_id">沿用源路径原始评分，本轮没有重新优化。</p>
     <el-alert v-if="!result" title="正在生成、校验并比较候选；完成后显示结果，规划不会自动开始行驶" type="info" :closable="false" />
     <template v-else>
-      <template v-if="pointTurn">
+      <template v-if="hybrid">
+        <el-alert v-if="result.state === 'FAILED' || result.budget_exhausted" :title="result.reason || '搜索已停止'" type="warning" :closable="false" />
+        <p v-if="result.coverage_constraint_enabled && result.min_coverage_percent != null">
+          规划覆盖率须严格大于 {{ result.min_coverage_percent }}%，按未四舍五入的精确评价值判定。
+        </p>
+        <div v-if="selected" class="result-metrics">
+          <div><span>覆盖率 / 重复率</span><b>{{ numberText(selected.coverage_percent, 2) }}% / {{ numberText(selected.overlap_percent, 2) }}%</b></div>
+          <div><span>固定安全偏移 / 地头</span><b>{{ numberText(result.headland_search?.rotation_radius_m, 3) }} / {{ numberText(selected.headland_width_m, 3) }} m</b></div>
+          <div><span>总长度 / 非作业</span><b>{{ numberText(selected.length_m, 2) }} / {{ numberText(selected.transit_length_m, 2) }} m</b></div>
+          <div><span>预计时间 / 点转</span><b>{{ numberText(selected.estimated_time_s, 1) }} s / {{ selected.point_turn_count ?? 0 }} 次</b></div>
+          <div v-if="result.edge_gap_rule"><span>子区域 / 补边作业段</span><b>{{ selected.cell_count }} 区 / {{ result.edge_gap_rule.generated_segments }} 段</b></div>
+          <div v-else><span>子区域 / 收边</span><b>{{ selected.cell_count }} 区 / {{ selected.ring_count }} 圈</b></div>
+          <div v-if="selected.order"><span>访问顺序</span><b>{{ selected.order === 'SWATH_TSP' ? '作业段排序' : '作业块排序' }}</b></div>
+          <div><span>四目标综合代价</span><b>{{ numberText(selected.score, 5) }}</b></div>
+        </div>
+        <p v-if="result.global_pca">全局 PCA {{ numberText(result.global_pca.angle_rad * 180 / Math.PI, 2) }}° · 显著性 {{ numberText(result.global_pca.significance, 3) }}。</p>
+        <p v-if="result.generate_decomp != null">{{ result.generate_decomp ? '已启用 BCD 分区' : '整田排线，未启用分区' }}。</p>
+        <p v-if="result.edge_gap_rule">连续漏作宽度须超过 {{ numberText(result.edge_gap_rule.width_m, 2) }} m，沿边长度须超过 {{ numberText(result.edge_gap_rule.length_m, 2) }} m。本轮发现 {{ result.edge_gap_rule.qualifying_runs }} 处。</p>
+        <p v-if="result.edge_gap_rule?.min_segment_length_m != null">安全裁剪后，每条补边作业段的实际长度须严格大于 {{ numberText(result.edge_gap_rule.min_segment_length_m, 2) }} m。</p>
+        <p v-if="result.skipped_cell_ids?.length">无作业段的分区 {{ result.skipped_cell_ids.map(id => id + 1).join('、') }}。</p>
+        <el-alert v-if="(result.unreachable_safe_area_m2 || 0) > 0" :title="'存在不连通的安全区域 ' + numberText(result.unreachable_safe_area_m2, 2) + ' m²' + (selected ? '，地图已标记' : '')" type="warning" :closable="false" />
+        <p v-if="(result.unreachable_area_lower_bound_m2 || 0) > 0">不可达目标面积下界 {{ numberText(result.unreachable_area_lower_bound_m2, 2) }} m²。</p>
+        <p>评价 {{ result.evaluated_count }} 次 · 完整验证 {{ result.full_evaluations }} 次 · OR-Tools {{ result.ortools_calls }} 次 · {{ numberText(result.elapsed_seconds, 2) }} s。</p>
+        <details>
+          <summary>分项评分、搜索预算与淘汰记录</summary>
+          <p v-if="result.weights">本轮权重（覆盖 / 重复 / 长度 / 点转）{{ ['coverage','overlap','length','turns'].map(k => numberText(result?.weights[k], 2)).join(' / ') }}。</p>
+          <p v-if="selected">加权分项（未覆盖 / 重复 / 长度 / 点转）{{ ['coverage','overlap','length','turns'].map(k => numberText(selected?.weighted_terms?.[k], 5)).join(' / ') }}。</p>
+          <p>进程峰值内存 {{ numberText(result.peak_rss_mb, 1) }} MiB。提前结束原因 {{ result.stop_reason ?? '无' }}。</p>
+          <ul><li v-for="(value, stage) in result.stage_seconds" :key="stage">{{ stage }} · {{ numberText(value, 3) }} s · {{ result.stage_candidates?.[stage] ?? 0 }} 项</li></ul>
+          <p>预算 {{ result.search_budget?.search_time_s }} s、{{ result.search_budget?.candidate_budget }} 项、增量峰值 {{ result.search_budget?.memory_budget_mb }} MiB。</p>
+          <div class="table-scroll"><table>
+            <thead><tr><th>方案</th><th>分区 / 圈数</th><th>覆盖 %</th><th>重复 %</th><th>长度 m</th><th>点转</th><th>综合代价</th><th>状态</th></tr></thead>
+            <tbody><tr v-for="candidate in result.candidates" :key="candidate.id" :class="{ chosen: candidate.id === selected?.id }">
+              <td>{{ candidate.id }}</td><td>{{ candidate.cell_count }} / {{ candidate.ring_count }}</td>
+              <td>{{ numberText(candidate.coverage_percent, 2) }}</td><td>{{ numberText(candidate.overlap_percent, 2) }}</td>
+              <td>{{ numberText(candidate.length_m, 2) }}</td><td>{{ candidate.point_turn_count }}</td><td>{{ numberText(candidate.score, 5) }}</td>
+              <td>{{ candidate.id === selected?.id ? '已选定' : candidate.reason || (candidate.executable ? '备选' : '不可用') }}</td>
+            </tr></tbody>
+          </table></div>
+          <ul><li v-for="(rejection, i) in (result.rejections || []).slice(0, 12)" :key="i">{{ rejection.stage }} · {{ rejection.reason }}</li></ul>
+        </details>
+        <a :href="optimizationReportUrl(run.id)" target="_blank" rel="noopener">下载完整候选与搜索报告</a>
+      </template>
+      <template v-else-if="pointTurn">
         <el-alert v-if="result.state === 'FAILED'" :title="result.reason || '没有可执行方案'" type="warning" :closable="false" />
         <div v-if="selected" class="result-metrics">
           <div><span>推荐作业角度</span><b>{{ angleText(selected) }}</b></div>

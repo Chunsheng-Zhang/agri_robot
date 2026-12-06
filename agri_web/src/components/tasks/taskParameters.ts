@@ -29,10 +29,10 @@ export const parameterFields: Record<MissionMode, ParameterField[]> = {
       hint: '选择只修改草稿。昨日版PP将基础前视设为0.8m，GA版设为0.5590m，可再修改。保存并重新规划或加载匹配路径后开始生效；运行/暂停期间不可切换，共用停车转向和对齐流程' },
     { key: 'robot_width', label: '车体宽度 robot_width', unit: 'm', min: 0.05, max: 20, step: 0.01, hint: '默认0.2m；手工曲线按半车宽检查，智能原地转向按车体长宽的完整旋转包络检查。修改后保存并重新规划' },
     { key: 'robot_length', label: '车体包络长度', unit: 'm', min: 0.05, max: 20, step: 0.01, hint: '默认0.45m为估计值；填写以旋转中心为基准的车辆及随车机具包络尺寸' },
-    { key: 'rotation_safety_margin', label: '原地转向安全余量', unit: 'm', min: 0, max: 5, step: 0.01, hint: '默认0.05m；智能规划按车体对角线半径加此余量设置最小安全地头' },
+    { key: 'rotation_safety_margin', label: '原地转向安全余量', unit: 'm', min: 0, max: 5, step: 0.01, hint: '默认0.05m；智能规划用最大转向扫掠半径加此余量计算固定安全偏移' },
     { key: 'operation_width', label: '机具有效作业宽度', unit: 'm', min: 0.1, max: 20, step: 0.1, hint: '人工填写实际有效作业宽度；智能规划同时用于条带间距与覆盖评价，不自动调整' },
     { key: 'min_turning_radius', label: '最小转弯半径', unit: 'm', min: 0.05, max: 20, step: 0.1, hint: '用于前进地头曲线；履带原地转向不等同于零半径 Dubins 路径' },
-    { key: 'headland_width', label: '地头预留宽度', unit: 'm', min: 0, max: 50, step: 0.5, hint: '仅手工“生成覆盖路径”采用此值；一键优化按车辆长宽和安全余量自动计算最小安全地头' },
+    { key: 'headland_width', label: '地头预留宽度', unit: 'm', min: 0, max: 50, step: 0.5, hint: '供手工“生成覆盖路径”使用' },
     { key: 'swath_angle', label: '作业方向', unit: '°', min: -180, max: 180, step: 5, degrees: true, hint: '网格东向为 0°，逆时针为正；不是设备北零航向' },
     { key: 'route_mode', label: '条带作业顺序', choices: { BOUSTROPHEDON: '牛耕', SNAKE: '蛇形', SPIRAL: '螺旋', CONTOUR: '回形' }, hint: '回形为从内向外连续展开的开口路径，层间直接平滑过渡，不再逐圈闭合；层间距采用作业幅宽，仍受地头预留、转弯半径和净空约束' },
     { key: 'angle_mode', label: '作业方向选择', choices: { SET_ANGLE: '指定方向', BRUTE_FORCE: '自动搜索方向' } },
@@ -52,4 +52,12 @@ export const parameterFields: Record<MissionMode, ParameterField[]> = {
 // The smart policy is fixed; these exports remain for external parameter tools.
 export const smartPlanningFields: ParameterField[] = []
 export const smartSearchFields: ParameterField[] = []
-export const smartAdvancedFields: ParameterField[] = []
+export const smartAdvancedFields: ParameterField[] = [
+  { key: 'rotation_center_x', label: '旋转中心相对矩形中心 X', unit: 'm', min: -10, max: 10, step: 0.01 },
+  { key: 'rotation_center_y', label: '旋转中心相对矩形中心 Y', unit: 'm', min: -10, max: 10, step: 0.01 },
+  { key: 'implement_depth', label: '有效作业区纵深', unit: 'm', min: 0, max: 20, step: 0.01 },
+  { key: 'implement_offset_x', label: '作业区中心前向偏移', unit: 'm', min: -20, max: 20, step: 0.01 },
+  { key: 'implement_offset_y', label: '作业区中心左向偏移', unit: 'm', min: -20, max: 20, step: 0.01 },
+  { key: 'transit_speed', label: '非作业规划速度', unit: 'm/s', min: 0.01, max: 1, step: 0.01 },
+  { key: 'point_turn_speed', label: '原地转向规划角速度', unit: 'rad/s', min: 0.01, max: 5, step: 0.01 },
+]

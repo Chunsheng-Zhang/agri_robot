@@ -6,12 +6,41 @@ export interface PathPoint {
   y: number
 }
 
+export interface CoveragePca {
+  angle_rad: number
+  significance: number
+  centroid: [number, number]
+}
+export interface CoverageAction {
+  id: number
+  type: 'BODY' | 'PERIMETER' | 'OBSTACLE' | 'TRANSIT' | 'TURN'
+  cell_id: number | null
+  start: PathPoint
+  end: PathPoint
+  start_yaw: number
+  end_yaw: number
+  linear_mps: number
+  angular_radps: number
+  implement_on: boolean
+}
+export interface HybridGeometry {
+  safe: PathPoint[][][]
+  unreachable: PathPoint[][][]
+  unreachable_target: PathPoint[][][]
+  global_pca: CoveragePca
+  cells: { id: number; rings: PathPoint[][][]; pca: CoveragePca; work_angle_rad: number | null }[]
+  actions: CoverageAction[]
+}
 export interface CoveragePathOrder {
+  path_segments?: readonly { working: boolean; points: readonly PathPoint[] }[]
+  hybrid?: HybridGeometry
   state: 'READY' | 'UNAVAILABLE'
   reason?: string
   rows: readonly { visit: number; start: PathPoint; end: PathPoint }[]
   retracing_state?: 'READY' | 'UNAVAILABLE'
   retraced_lines?: readonly (readonly PathPoint[])[]
+  retraced_work_lines?: readonly (readonly PathPoint[])[]
+  retraced_non_work_lines?: readonly (readonly PathPoint[])[]
   retracing_reason?: string
 }
 

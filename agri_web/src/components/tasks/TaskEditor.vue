@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRealtime } from '../../composables/useRealtime'
+import { numberText, useRealtime } from '../../composables/useRealtime'
 import { useWorkspace } from '../../composables/useWorkspace'
 import { saveMission, previewMission, missionAction, downloadJson, getSavedPlanPath, loadSavedPlan, savePlannedPath, mapToWgs84 } from '../../api/workspace'
 import type { PathPoint } from '../../api/robot'
 import type { MissionDocument, MissionInput, MissionMode, GeoPoint, Preview, Projection, SavedPlanPath } from '../../api/workspace'
-import { coverageQualityFields, parameterFields, trackingControllerLookahead } from './taskParameters'
+import { coverageQualityFields, parameterFields, smartAdvancedFields, trackingControllerLookahead } from './taskParameters'
 import { defaultTaskPoints } from './defaultTaskPoints'
 import type { ParameterField } from './taskParameters'
 import FieldMap from '../dashboard/FieldMap.vue'
@@ -17,6 +17,7 @@ const props = defineProps<{ mission?: MissionDocument | null; planId?: string; k
 const emit = defineEmits<{ saved: [value: MissionDocument]; planned: []; pathSaved: [missionId: string, planId: string] }>()
 const { devices, isFresh, safetyFresh, refresh } = useRealtime()
 const { context, refresh: refreshWorkspace } = useWorkspace()
+const planningWeights = computed(() => context.value?.coverage_optimization_weights)
 const name = ref(''), parameters = ref<Record<string, number | string | boolean>>({}), rows = ref<Row[]>([])
 const rings = ref<Row[][]>([]), ringIndex = ref(0), id = ref<string>(), revision = ref<number>()
 const origin = ref<Projection>(), preview = ref<Preview | null>(null), error = ref(''), busy = ref(false), previewBusy = ref(false)
@@ -29,7 +30,7 @@ watch(entrySource,value=>{if(value==='coordinates')entryPicking.value=false})
 const minimumHeadland = computed(() => Math.hypot(
   Number(parameters.value.robot_length ?? 0.45) / 2 + Math.abs(Number(parameters.value.rotation_center_x ?? 0)),
   Number(parameters.value.robot_width ?? 0.2) / 2 + Math.abs(Number(parameters.value.rotation_center_y ?? 0)),
-) + Number(parameters.value.rotation_safety_margin ?? 0.05) + 0.0001)
+) + Number(parameters.value.rotation_safety_margin ?? 0.05))
 const lastSaved = ref(''), fileInput = ref<HTMLInputElement | null>(null)
 const savedPath = ref<SavedPlanPath | null>(null), savedPathLoading = ref(false), savedPathError = ref('')
 let savedPathGeneration = 0
@@ -44,6 +45,7 @@ function parameterChoiceChanged(key: string) {
 function copyParameters(value: Readonly<Record<string, number | string | boolean>>) {
   const result = copy(value) as Record<string, number | string | boolean>
   if (props.kind === 'coverage' && typeof result.allow_reverse !== 'boolean') result.allow_reverse = false
+  if (props.kind === 'coverage' && typeof result.generate_decomp !== 'boolean') result.generate_decomp = false
   if (props.kind === 'coverage' && result.controller_algorithm == null) result.controller_algorithm = 'pp'
   delete result.optimization_min_coverage
   delete result.optimization_turns
@@ -354,17 +356,26 @@ onUnmounted(() => { disposed = true; ++savedPathGeneration; ++entryGeneration; c
     </el-card>
     <el-card v-if="kind === 'coverage'" shadow="never" class="smart-card">
       <template #header><strong>智能规划策略</strong></template>
-      <p>固定原地转向：停车等待 → 原地对齐 → 前进行驶；Fields2Cover生成分区与作业行，原生TSP统一优化访问顺序和方向，允许跨分区作业。</p>
-      <p>自动比较沿边统一方向、原生整田不分解、分区独立方向三类布局；按同一四目标选择完整可行路径，无需人工选择分解方式。</p>
-      <p>机具有效作业宽度 {{ Number(parameters.operation_width ?? 0.8).toFixed(3) }} m，由上方参数人工设置，规划与评价共用。</p>
-      <p>最小安全地头 <strong>{{ minimumHeadland.toFixed(3) }} m</strong>，由车辆长宽、旋转中心和安全余量计算，不搜索人工地头宽度。</p>
-      <p>以有效边绑定平行方向和半幅宽起排位置，比较原布局与补边布局；保留PCA、0～180°全局粗搜及细化。固定权重：覆盖率最大化 0.40、重复覆盖最小化 0.25、总长度最小化 0.20、转弯次数最小化 0.15。</p>
-      <p class="hint">总长度包含作业行和换行连接。车辆尺寸须包含旋转时的实际外伸，默认车长及余量为初值。转弯次数按完整路径停车转向标记统计，不含接近与首次对齐。完整执行预定候选比较，TSP为启发式顺序搜索；顶部显示进度，可人工取消，不保证全局最优。</p>
+      <el-checkbox v-model="parameters.generate_decomp" :disabled="busy || executingThis">启用地块分区</el-checkbox>
+      <p class="hint">{{ parameters.generate_decomp ? '按 0° 做 BCD 分区，各区分别选择作业方向。' : '在整块可达作业区统一选择作业方向。' }}</p>
+      <p>固定安全偏移 <strong>{{ minimumHeadland.toFixed(3) }} m</strong>。</p>
+      <p v-if="planningWeights">评分权重为覆盖 {{ numberText(planningWeights.coverage, 2) }}、重复 {{ numberText(planningWeights.overlap, 2) }}、总长度 {{ numberText(planningWeights.length, 2) }}、点转次数 {{ numberText(planningWeights.turns, 2) }}。</p>
+      <details>
+        <summary>机具几何与预计时间参数</summary>
+        <el-form label-position="top" :disabled="busy || executingThis">
+          <div class="parameter-grid">
+            <el-form-item v-for="field in smartAdvancedFields" :key="field.key" :label="`${field.label}（${field.unit}）`">
+              <el-input-number :model-value="numberValue(field)" :min="field.min" :max="field.max" :step="field.step" :precision="3" controls-position="right" @update:model-value="setNumber(field, $event)" />
+            </el-form-item>
+          </div>
+        </el-form>
+        <small>车长车宽应包含机具实体。速度用于路径属性和预计时间。</small>
+      </details>
       <div class="editor-toolbar">
         <el-button type="primary" plain :loading="busy" :disabled="!dirty" @click="save">保存任务</el-button>
         <el-button type="success" :loading="busy" :disabled="dirty || !controlsIdle || devices?.safety.mode !== 'coverage'" @click="operate('optimize')">一键优化规划</el-button>
       </div>
-      <p class="hint">上方条带顺序、指定角度、地头预留、最小转弯半径和曲线形式仍供手工“生成覆盖路径”使用；本策略固定原地转向和安全地头。规划不会自动开始行驶。</p>
+      <p class="hint">上方条带顺序、指定角度、地头预留、最小转弯半径和曲线形式仍供手工“生成覆盖路径”使用；一键优化固定采用原地转向，可在顶部查看进度或取消。</p>
     </el-card>
     <CoverageQuality v-if="kind === 'coverage'" :run="displayRun">
       <template #parameters>

@@ -59,6 +59,16 @@ test('low coverage is displayed as a selected result rather than a failure',asyn
   assert.match(html,/覆盖率仅作评价展示，不设最低门槛/)
   assert.doesNotMatch(html,/未达覆盖门槛|未达标方案|没有可执行/)
 })
+test('hybrid coverage gate displays strict threshold and rejected candidates',async()=>{
+  const r={policy:'HYBRID_COVERAGE',state:'FAILED',coverage_constraint_enabled:true,min_coverage_percent:95,
+    reason:'没有满足覆盖率要求的方案。最高已验证覆盖率 95.0000%，要求严格大于 95%',
+    candidates:[{id:1,coverage_percent:95,executable:false,reason:'规划覆盖率 95.0000%，要求严格大于 95%'}]}
+  const html=await render(r)
+  assert.match(html,/规划覆盖率须严格大于 95%/)
+  assert.match(html,/最高已验证覆盖率 95\.0000%/)
+  assert.match(html,/规划覆盖率 95\.0000%，要求严格大于 95%/)
+  assert.doesNotMatch(html,/已选定|覆盖率仅作评价展示/)
+})
 test('new strategy card has fixed objectives and no legacy strategy controls',()=>{
   const parametersFile=path.resolve(__dirname,'../agri_web/src/components/tasks/taskParameters.ts')
   const fieldsCode=ts.transpileModule(fs.readFileSync(parametersFile,'utf8'),{
@@ -69,10 +79,15 @@ test('new strategy card has fixed objectives and no legacy strategy controls',()
   const editor=fs.readFileSync(path.resolve(__dirname,'../agri_web/src/components/tasks/TaskEditor.vue'),'utf8')
   assert.doesNotMatch(editor,/<details><summary>高级：计算限制/)
   assert.match(editor,/原地转向/)
-  assert.match(editor,/0.40/)
+  assert.match(editor,/context\.value\?\.coverage_optimization_weights/)
+  assert.match(editor,/numberText\(planningWeights\.turns, 2\)/)
+  assert.doesNotMatch(editor,/评分权重为覆盖 0\.40/)
   assert.match(editor,/minimumHeadland/)
   assert.deepEqual(fields.smartPlanningFields,[])
-  assert.deepEqual(fields.smartAdvancedFields,[])
+  assert.deepEqual(fields.smartAdvancedFields.map(field=>field.key), [
+    'rotation_center_x','rotation_center_y','implement_depth','implement_offset_x','implement_offset_y',
+    'transit_speed','point_turn_speed',
+  ])
   assert.ok(!fields.coverageQualityFields.some(f=>f.key==='evaluation_width'))
 })
 test('automatic width results expose inferred limits and manual results identify the exact source',async()=>{
@@ -166,4 +181,23 @@ test('per-cell directions are displayed individually rather than as one global d
   const html=await render(r)
   for(const text of ['各分区独立','各分区作业方向','分区 1：0.00°','分区 2：90.00°','不额外预留地头'])assert.ok(html.includes(text),text)
   assert.doesNotMatch(html,/40\.11°/)
+})
+
+
+test('hybrid result displays its method, budgets, and exact scored candidates',async()=>{
+  const result = report()
+  Object.assign(result, {policy:'HYBRID_COVERAGE', schema_version:4, turn_mode:'POINT_TURN',
+    stop_reason:'TIME', budget_exhausted:true, reason:'已返回预算内完成验证的方案',
+    weights:{coverage:.6,overlap:.15,length:.2,turns:.05},
+    ortools_calls:3, full_evaluations:4, unreachable_safe_area_m2:12.5,
+    search_budget:{search_time_s:90,candidate_budget:600,memory_budget_mb:256},
+    global_pca:{angle_rad:Math.PI/4,significance:.42}, headland_search:{rotation_radius_m:.3}})
+  Object.assign(result.selected,{ring_count:2,cell_count:3,estimated_time_s:230,transit_length_m:16,
+    weighted_terms:{coverage:.02,overlap:.01,length:.09,turns:.04},score:.16,point_turn_count:20})
+  result.candidates = [result.selected]
+  const html = await render(result)
+  for (const value of ['固定安全偏移 / 地头','全局 PCA 45.00°','0.420','完整验证 4','OR-Tools 3',
+    '不连通的安全区域 12.50 m²','预算 90 s、600 项','综合代价','0.16000','0.60 / 0.15 / 0.20 / 0.05','TIME'])
+    assert.ok(html.includes(value), value)
+  assert.doesNotMatch(html,/能耗代理成本|已完成全部预定角度/)
 })
