@@ -6,9 +6,9 @@ from shapely.ops import unary_union, transform
 from pyproj.enums import TransformDirection
 from agri_base.coordinates import LocalFrame
 from agri_base.path_geometry import rotation_envelope, validate_point_turn_path
-from agri_path_planning.cell_routing import decompose_rows, sweep_monotone, MAX_NATIVE_GRAPH_NODES
+from agri_path_planning.cell_routing import decompose_rows, sweep_monotone
 from agri_path_planning.native_route import plan_native_route, route_vertices, reversed_route
-from agri_path_planning.point_turn_planner import sample_path, field_cell
+from agri_path_planning.point_turn_planner import sample_path
 from agri_path_planning.optimizer import optimize
 from agri_path_planning.field import field_from_data
 
@@ -82,6 +82,38 @@ def test_native_solver_is_called_and_every_row_and_connection_is_consumed(monkey
     assert [v['swath_id'] for v in meta['swath_visits']]==list(reversed([v['swath_id'] for v in details['swath_visits']]))
     assert meta['native_route_connections'][0]==[]
     assert details['native_tsp']['global_optimality_proven'] is False
+
+
+@pytest.mark.parametrize('has_hole', [False, True])
+def test_native_route_prices_and_uses_only_safe_direct_connections(has_hole):
+    import fields2cover as f
+    from agri_path_planning.cell_routing import identify_swaths
+    from agri_path_planning.native_layouts import partition_cells
+
+    holes = [box(9.5, 4, 10.5, 6).exterior] if has_hole else []
+    safe = Polygon(box(0, 0, 20, 20).exterior, holes)
+    partition = partition_cells(safe, 'NONE', None, check)
+    rows = f.Swaths()
+    for a, b in ((3., 9.), (11., 17.)):
+        line = f.LineString()
+        line.addPoint(a, 5.)
+        line.addPoint(b, 5.)
+        rows.push_back(f.Swath(line, 1.))
+    generated = f.SwathsByCells()
+    generated.emplace_back(rows)
+    prepared = identify_swaths(partition, generated, check)
+    _, baseline = plan_native_route(prepared, check)
+    vertices, route = plan_native_route(
+        prepared, check, direct_connection_check=lambda a, b: safe.covers(LineString([a, b])))
+    assert route['swath_count'] == 2
+    if has_hole:
+        assert route['native_tsp']['direct_connection_edges'] == 0
+        assert route['transition_length_m'] == pytest.approx(baseline['transition_length_m'])
+    else:
+        assert route['native_tsp']['direct_connection_edges'] == 4
+        assert route['transition_length_m'] == pytest.approx(2.)
+        assert route['transition_length_m'] < baseline['transition_length_m']
+    assert safe.covers(LineString(vertices))
 
 
 def test_native_entry_seed_keeps_only_work_rows_and_internal_connections():

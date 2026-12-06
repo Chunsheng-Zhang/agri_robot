@@ -9,6 +9,7 @@ from agri_path_planning.cell_routing import decompose_cells,rows_from_cells
 from agri_path_planning.native_route import plan_native_route
 from agri_path_planning.point_turn_planner import sample_path
 from agri_path_planning.optimizer import optimize,score
+from agri_path_planning.planning_options import WEIGHTS
 
 
 def check():pass
@@ -102,7 +103,8 @@ def test_actual_edges_are_evaluated_and_the_final_marker_count_is_used_in_the_sc
 
 def test_turn_objective_penalizes_real_turns_with_one_fixed_reference_for_all_candidates():
     assert score(99,2,200,180,20,30)<score(99,2,200,180,40,30)
-    assert score(99,2,200,180,0,30)==pytest.approx(.4*.01+.25*.02+.2*200/380)
+    assert score(99,2,200,180,0,30)==pytest.approx(
+        WEIGHTS['coverage']*.01+WEIGHTS['overlap']*.02+WEIGHTS['length']*200/380)
     # Identical turn locations counted once despite denser straight sampling.
     vertices=[(0,0),(2,0),(2,1),(0,1)]
     coarse,_,a=sample_path(vertices,.2,check);fine,_,b=sample_path(vertices,.05,check)
