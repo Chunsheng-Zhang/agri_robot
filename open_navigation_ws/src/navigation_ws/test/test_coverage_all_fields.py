@@ -72,8 +72,14 @@
 #      外边界，洞是在客户端就丢掉的，服务端根本没机会避开。见 report.md §洞的处理。
 #
 # ================================ 用法 ================================
-#   # 先 source 工作空间
-#   source /opt/ros/humble/setup.bash && source ~/open_navigation_ws/install/setup.bash
+# 默认入口为 Fields2Cover 原生候选与当前一键优化的离线配对对照。
+# 对照入口会自动加载项目环境。
+# python3 test_coverage_all_fields.py --width 6 --fields ee_field_6,ee_field_103
+# 当前算法默认整田排线，与 Web 一键优化一致；勾选分区的工况追加 --generate-decomp。
+# 以下 coverage_demo_launch 链路的命令使用 --legacy-demo 入口。
+#   # 先加载项目环境。它还会优先选择本工作区的 Fields2Cover ABI，避免误用
+#   # /usr/local 中的旧库。
+#   source ~/agri_robot/scripts/setup_environment.bash
 #
 #   # 本次评估口径：每国抽 20 个（共 60 个），对比 BOUSTROPHEDON 与 TSP
 #   python3 test_coverage_all_fields.py --sample-per-country 20 \
@@ -640,11 +646,6 @@ def transit_distance(boundary, goal_xy, robot_xy=(0.0, 0.0)):
     return float(min(fwd, total - fwd))
 
 
-def polygon_area_ha(boundary):
-    from shapely.geometry import Polygon
-    return Polygon(boundary).area / 1e4
-
-
 def as_rings(field):
     """把「点列表」或「环列表」统一成环列表。
 
@@ -771,29 +772,6 @@ def setup_font():
             matplotlib.rcParams['font.sans-serif'] = [cand, 'DejaVu Sans']
             break
     matplotlib.rcParams['axes.unicode_minus'] = False
-
-
-def new_axes(fig, pos, title, xlabel, ylabel):
-    ax = fig.add_subplot(*pos)
-    ax.set_facecolor(C_SURFACE)
-    ax.grid(True, color=C_GRID, linewidth=0.6, alpha=1.0)
-    ax.set_axisbelow(True)
-    for side in ('top', 'right'):
-        ax.spines[side].set_visible(False)
-    for side in ('left', 'bottom'):
-        ax.spines[side].set_color(C_AXIS)
-    ax.tick_params(colors=C_MUTED, labelsize=9)
-    ax.set_title(title, color=C_INK, fontsize=11)
-    ax.set_xlabel(xlabel, color=C_INK_2, fontsize=9)
-    ax.set_ylabel(ylabel, color=C_INK_2, fontsize=9)
-    return ax
-
-
-def scatter(ax, x, y, color=C_S1, size=14):
-    ax.scatter(x, y, s=size, c=color, alpha=0.75, linewidths=0)
-    if len(x):
-        ax.set_xlim(left=0)
-        ax.set_ylim(bottom=0)
 
 
 def plot_report(rows, out_path, min_turning_radius):
@@ -2405,21 +2383,27 @@ def main():
     return 0
 
 
-def _worth_example(row, rows, k):
-    """挑代表性样本：面积最大 / 越界最狠 / 耗时最长，各挑一点。"""
-    chosen = [r for r in rows if r.get('_example')]
-    if len(chosen) >= k:
-        return False
-    keys = ['area_ha', 'oob_max_dist_m', 'planning_time_s']
-    for key in keys:
-        vals = [r.get(key, 0.0) for r in rows if r['ok']]
-        if not vals:
-            continue
-        best = max(vals)
-        if row.get(key, 0.0) >= best:
-            return True
-    return len(chosen) < k
-
-
 if __name__ == '__main__':
-    sys.exit(main())
+    if '--legacy-demo' in sys.argv:
+        sys.argv.remove('--legacy-demo')
+        sys.exit(main())
+
+    project_root = os.path.dirname(REPO_ROOT)
+    if os.environ.pop('AGRI_COVERAGE_COMPARISON_ENV_READY', None) != '1':
+        env = os.environ.copy()
+        runtime_dir = os.path.join(project_root, '.runtime', 'coverage_planners')
+        for variable, directory in (('TMPDIR', 'tmp'), ('MPLCONFIGDIR', 'matplotlib')):
+            if not env.get(variable):
+                env[variable] = os.path.join(runtime_dir, directory)
+                os.makedirs(env[variable], exist_ok=True)
+        env['AGRI_COVERAGE_COMPARISON_ENV_READY'] = '1'
+        setup = os.path.join(project_root, 'scripts', 'setup_environment.bash')
+        # Load the overlay and native library search path before Python starts.
+        os.execvpe('bash', ['bash', '-ec', 'source "$1"; shift; exec "$@"',
+                            'coverage_comparison', setup, sys.executable, '-B',
+                            os.path.abspath(__file__), *sys.argv[1:]], env)
+
+    sys.path.insert(0, os.path.join(project_root, 'scripts'))
+    from compare_coverage_planners import main as compare_planners
+
+    sys.exit(compare_planners(sample_fields))
