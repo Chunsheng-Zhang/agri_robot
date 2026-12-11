@@ -1,6 +1,6 @@
 # agri_robot 项目长期要求与协作记录
 
-最后更新：2026-11-28（Asia/Shanghai）。适用于本项目及其子目录。
+最后更新：2026-12-11（Asia/Shanghai）。适用于本项目及其子目录。
 
 本文件保存用户明确提出的长期要求和已经确认的项目约定，供后续会话读取。它不是完整聊天记录，也不是设备实时状态。新的用户指令可以调整已有约定；不要把历史运行状态当作当前事实。
 
@@ -27,6 +27,8 @@
 - 不单独增加“室内检查模式”功能；此前用户明确不需要。
 - 用户于2026-11-25限定仿真仅验证路径跟踪算法，并要求代码、路径、测试、说明及结果集中在独立的 `tracking_simulation/`；随后明确直接修改已有四控制器脚本，不保留旧乘用车案例。理想积分入口`bash tracking_simulation/run.bash`读取本目录config.yaml/paths，支持PP/Stanley/LQR/MPC及结果图/GIF。用户随后要求从`tracking_simulation/four_controler/four_controler/four_controler.py`迁移参考PP到上一级`four_controler.py`；四种控制律现统一由该文件提供，理想/Gazebo均使用本地跟踪器，不再回退调用实车PP.command。PP保留源脚本速度相关前视/转角公式并适配机器人v/ω；公共路径匹配/进度与点转倒车状态机继续复用，实车控制器不修改。用户同日进一步授权增加`tracking_simulation/gazebo/`物理层：共用控制器/路径/参数、使用现有Classic11/ODE和X3外观/轮距的四轮差速等效模型，区分物理真值、模拟定位、指令与实际速度；质量/接触/电机未实车标定，不能称精确麦轮或履带模型。强制localhost及未占用的200～230隔离Domain（排除225与继承Domain），仅向/tracking_sim命名空间发布运动指令，不接入完整ROS/Web/实车服务或新增运行模式。两种仿真误差均不称实车精度，不升级系统。用法见[离线路径跟踪验证](tracking_simulation/README.md)及[Gazebo说明](tracking_simulation/gazebo/README.md)。
 - 用中文说明结果，给出能直接使用的命令、文件位置和验证依据。不要只给计划或声称功能已经可用。
+- 2026-12-10用户要求关闭农业视觉训练的数据增强。`agri_vision/yolo/train/agriobstacles.yaml`中smoke/full共用配置关闭训练时的颜色、几何、翻转、混合、多尺度及可选Albumentations随机增强，保留正常的尺寸适配与归一化。此要求针对训练时在线增强；数据集中已有的增强图片仍属于当前数据集，不能据此自动删除或重新划分。以后训练沿用该设置，用户另行调整时再同步更新。
+- 2026-12-11用户选择Qwen3-VL-2B-Instruct继续VLM原型开发，沿用`agri_vision/vlm`目录下`python3 -B inference/infer_image.py`的直接入口，不为单图推理额外增加启动包装脚本。现有原型支持本机Ollama预检、单图中文回答、可选结构化JSON及同图YOLO检测结果输入；输出仅作观察和人工复核建议，不连接车辆控制。单图结构化推理已实测成功（当次约28.8秒，不作为实时性保证），YOLO辅助输入接口尚未完成联合推理验证；RGB-D、事件触发、行为树和动态重规划未接入。用户要求按功能整理本地commit，此次不含push、重启服务或实车运动授权。
 
 - 2026-11-25新增Gazebo层已通过69项相关软件检查、U型四控制器完整闭环、PP现有覆盖与点转倒车路径，以及定位延迟/噪声与超时故障检查；无实车运动。修复轮地接触摩擦方向后复测，速度指令与物理反馈独立归档，结果不称实车精度。当前执行环境不能连接DISPLAY，三维窗口尚未验证，headless及PNG/GIF通过；见[Gazebo验证记录](tracking_simulation/gazebo/验证记录.md)。未改厂商、升级环境或commit/push。
 
