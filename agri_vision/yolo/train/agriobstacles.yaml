@@ -1,0 +1,63 @@
+# 本文件由 train_agriobstacles.py 读取，model/data 路径相对于 agri_vision。
+# 实际训练参数由 common 与所选 profile 的 parameters 合并，同名项以后者为准。
+# 命令行 --epochs、--imgsz、--batch、--workers、--device 可进一步覆盖对应参数。
+model: yolo/weights/yolo26n.pt  # 微调所用的预训练权重，本配置为 YOLO26n。
+data: datasets/yolo/AgriObstacles/data.yaml  # 数据集位置、训练/验证/测试路径及类别映射。
+
+common:  # 试训练 smoke 与完整训练 full 共用的参数。
+  device: '0'          # 计算设备，'0' 表示第一块 CUDA GPU，'cpu' 表示使用 CPU。
+  batch: 16             # 每个训练批次读取的图片数，增大通常会增加显存需求。
+  workers: 2           # 数据加载进程数，0 表示在主进程中加载数据。
+  optimizer: AdamW     # 优化器，负责根据梯度更新模型权重。
+  lr0: 0.001           # 初始学习率，控制每次权重更新的幅度。
+  lrf: 0.01            # 学习率调度的末端倍率，目标末端学习率为 lr0 × lrf。
+  momentum: 0.9        # 动量系数，使用 AdamW 时对应 beta1。
+  weight_decay: 0.0005 # 权重衰减系数，用于正则化，帮助限制过拟合。
+  seed: 42             # 随机种子，控制抽样、初始化及训练随机过程，便于复现实验。
+  deterministic: true # 尽量使用确定性计算，同环境下更易复现，可能影响速度。
+  amp: true           # 混合精度开关，false 使用 FP32，true 尝试 AMP 混合精度。
+  cache: false         # 图像缓存开关，可设 ram/disk；false 不缓存图像，仍可能生成标签缓存。
+  cos_lr: true         # 使用余弦学习率调度，让学习率随训练进度逐步降低。
+  val: true            # 训练过程中运行验证集评估，供模型选择及提前停止判断使用。
+  save: true           # 保存训练权重，包括最佳 best.pt 和最后一轮 last.pt。
+  plots: true          # 保存损失/评估曲线、混淆矩阵及训练和验证样例图。
+
+  # 以下训练时随机增强全部关闭，正常的尺寸适配、补边和归一化仍由数据加载器执行。
+  # 数据集中已保存的增强图片仍作为现有样本参与训练。
+  hsv_h: 0.0           # 色相扰动幅度，0 关闭。
+  hsv_s: 0.0           # 饱和度扰动幅度，0 关闭。
+  hsv_v: 0.0           # 亮度扰动幅度，0 关闭。
+  degrees: 0.0         # 随机旋转的最大角度，单位为度，取正负范围，0 关闭。
+  translate: 0.0       # 平移幅度占图像宽/高的比例，例如 0.1 表示最多约 10%，0 关闭。
+  scale: 0.0           # 随机缩放扰动，例如 0.25 通常对应 0.75～1.25 倍，0 关闭。
+  shear: 0.0           # 随机错切的最大角度，单位为度，0 关闭。
+  perspective: 0.0     # 随机透视变换的扰动幅度，0 关闭。
+  fliplr: 0.0          # 水平翻转概率，范围 0～1，0 关闭。
+  flipud: 0.0          # 垂直翻转概率，范围 0～1，0 关闭。
+  bgr: 0.0             # 交换 RGB/BGR 通道顺序的增强概率，0 关闭随机通道交换。
+  multi_scale: 0.0     # 相对于 imgsz 的训练输入尺寸随机变化幅度，0 使用固定目标尺寸。
+  mosaic: 0.0          # 多图拼接 Mosaic 增强的概率，0 全程关闭。
+  # 最后多少轮触发关闭 Mosaic，本版本同时关闭 MixUp、CutMix 和 Copy-Paste。
+  close_mosaic: 0      # 0 表示不触发末尾关闭操作；当前 mosaic=0，已从训练开始关闭。
+  mixup: 0.0           # 两张图像按比例混合的概率，0 关闭。
+  cutmix: 0.0          # 将另一张图像的局部区域贴入的概率，0 关闭。
+  copy_paste: 0.0      # 复制粘贴目标实例的概率，通常需要分割轮廓，0 关闭。
+  augmentations: []    # 可选 Albumentations 操作列表，空列表关闭其默认模糊/灰度/CLAHE 等增强。
+
+profiles:  # 通过命令行 --profile smoke 或 --profile full 选择配置，脚本默认 smoke。
+  smoke:  # 小样本短轮试训练，用于检查数据加载、训练、验证和权重保存流程。
+    train_images: 256  # 从现有训练集中抽取的图片数，固定种子并优先保证各类别有样本。
+    val_images: 128    # 从现有验证集中抽取的图片数，沿用既有训练/验证划分。
+    parameters:        # 本次试训练专用的参数。
+      epochs: 2        # 最多训练 2 轮，每轮遍历一次所选训练样本。
+      imgsz: 320       # 输入目标尺寸，单位像素，由加载器按比例缩放并补边。
+      patience: 2      # 验证指标连续多少轮未改善时提前停止。
+      warmup_epochs: 0.0 # 预热轮数，0 关闭学习率和梯度累积的预热调整。
+      nbs: 4           # 梯度累积的标称批量；当前与 batch=4 相等，通常每批更新一次权重。
+  full:  # 完整数据训练，读取 data.yaml 的全部训练集和验证集。
+    parameters:        # 完整训练专用的参数。
+      epochs: 100      # 最多训练 100 轮，可能因提前停止而少于此值。
+      imgsz: 640       # 输入目标尺寸，单位像素，通常比 320 更耗显存和计算时间。
+      patience: 20     # 验证指标连续 20 轮未改善时提前停止。
+      warmup_epochs: 3.0 # 前 3 轮逐步调整学习率和梯度累积，帮助训练稳定启动。
+      nbs: 64          # 标称批量 64；batch=4 时，预热后通常累计约 16 批梯度再更新权重。

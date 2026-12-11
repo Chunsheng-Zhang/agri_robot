@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "/home/jetson/datasets",
+  "weights_dir": "/home/jetson/agri_robot/weights",
+  "runs_dir": "/home/jetson/agri_robot/runs",
+  "uuid": "b8f0c6d7e528c78c1badd2907189dc0421ca273674f5797591043a2a3cc88e20",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
