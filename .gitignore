@@ -228,12 +228,42 @@ mgx23_ws/data/**
 # Runtime output and mutable Web mission store; versioned fixtures/config inputs remain tracked.
 /data/logs/
 /data/experiments/
+/data/analysis/
 /data/web/
 /data/taught_paths/
 /data/paths/coverage_*.json
 
 # Local MCU firmware reference sources are not project runtime code.
 /Rosmaster_V3.5.1
+
+# ==============================
+# 农业视觉感知模块 Agri Vision
+# ==============================
+
+# 原始数据集及转换后的训练数据集
+/agri_vision/datasets/**
+/agri_vision/data_processing/results/
+
+# YOLO 本地依赖及缓存
+/agri_vision/yolo/packages/
+/agri_vision/yolo/cache/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 训练日志
+/agri_vision/**/*.log
+
+# YOLO运行产物
+/agri_vision/yolo/runs/
+
+# VLM推理结果、下载权重和本地缓存（源码、提示词、配置保留）。
+/agri_vision/vlm/runs/
+/agri_vision/vlm/weights/
+/agri_vision/vlm/cache/
+/agri_vision/vlm/logs/
 
 # Keep the root project instructions and persistent user requirements versionable.
 !/AGENTS.md
