@@ -1,0 +1,39 @@
+# ==========================================
+# 农业机器人 VLM 配置
+# ==========================================
+
+# 已下载的Ollama量化模型，当前为Q4_K_M；不等同于HF的16位权重。
+# model: qwen3-vl:2b-instruct
+model: llava:7b
+
+# Ollama API配置
+api:
+  url: http://127.0.0.1:11434/api/generate
+  timeout: 600  # HTTP等待上限（秒），不是模型速度或实时性保证。
+
+# 输入配置
+input:
+  image: ../datasets/raw/AgriObstacles/Real/Real/Images/frame0089.jpg
+
+# 模型推理参数
+inference:
+  temperature: 0.2  # 较低值减少采样变化，仍不保证事实正确或逐次完全一致。
+  top_p: 0.9       # 累计概率采样范围。
+  top_k: 20        # 采样时最多考虑的候选Token数。
+
+  # 上下文长度
+  num_ctx: 4096  # 输入文字、图像Token和输出共同占用上下文。
+
+  # 最大输出Token数量
+  num_predict: 512  # 给多项中文分析留余量；命中上限会标记incomplete。
+
+  # 随机种子
+  seed: 42
+
+  # 推理结束后卸载模型，释放内存
+  keep_alive: 0
+
+# 输出配置
+output:
+  save_result: true
+  directory: runs
