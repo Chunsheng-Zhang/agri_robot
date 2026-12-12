@@ -1,0 +1,63 @@
+
+# 路径相对于 agri_vision/
+model: vlm/weights/Qwen3-VL-2B-Instruct
+data: datasets/vlm/AgriObstacles/structured
+image_root: datasets/yolo/AgriObstacles
+output: vlm/weights/lora
+
+# BF16 原始权重 + LoRA，不是 Ollama Q4 模型或 QLoRA。
+dtype: bfloat16
+batch_size: 1  # 每次前向一张图；有效批量 = batch_size × accumulation。
+max_steps: 0  # 0 按 epochs；命令行 --max-steps 可限制优化器更新次数。
+
+# 随机种子：影响子集抽样、训练顺序及 LoRA 初始化。
+seed: 42
+
+# LoRA参数
+rank: 16
+alpha: 32
+dropout: 0.05
+
+# 优化器参数
+learning_rate: 0.0001
+weight_decay: 0.01
+warmup_ratio: 0.03
+max_grad_norm: 1.0
+
+# 像素总数上下限；只做必要缩放/归一化，不做随机增强。
+min_pixels: 4096
+max_pixels: 262144
+max_tokens: 2048  # 图像+提示+回答总长度；超限报错，不截断 JSON。
+
+# 显存优化
+attention: eager  # 当前 NVIDIA Torch 缺少 SDPA enable_gqa 参数；先用兼容实现。
+gradient_checkpointing: true
+
+# 默认 smoke。limit: 0 使用该集合全部图片；非0优先类别覆盖且每组一张。
+# best 按全量验证回答损失选出；不读取 test 问答。
+# save_steps 是优化器更新次数，保存最近一次 last 适配器。
+# 适配器不含优化器/RNG 状态，当前不支持精确断点续训。
+profiles:
+  smoke:
+    train_limit: 10
+    val_limit: 5
+    epochs: 1
+    accumulation: 1
+    save_steps: 5
+
+  small:
+    train_limit: 100
+    val_limit: 20
+    epochs: 1
+    accumulation: 4
+    save_steps: 25
+
+  full:
+    train_limit: 0
+    val_limit: 0
+    epochs: 2
+    accumulation: 8
+    save_steps: 50
+    quick_val_limit: 100  # 固定抽取 100 张验证图，训练前也用这批图测基线。
+    quick_val_steps: [130, 260, 390]  # 每轮内的优化器更新步数。
+    quick_val_candidates: 2  # 每轮保留两个快速验证候选，与轮末权重一起全量复核。
