@@ -50,21 +50,96 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 CONFIG_PATH = BASE_DIR / "config" / "vlm.yaml"
 PROMPT_PATH = BASE_DIR / "prompts" / "agri_scene.txt"
 
-# 第一版仅输出观察和人工复核建议，不连接车辆控制接口。
-SCENE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "scene_summary": {"type": "string"},
-        "observations": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
-        "task_impact": {"type": "string"},
-        "uncertainties": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
-        "suggested_action": {"type": "string", "enum": ["observe", "request_human_review"]},
-        "reason": {"type": "string"}
+# 单图、批量及评分共用这些规则，集中在现有入口中，不依赖额外公共模块。
+SCHEMA_VERSION = "agri_obstacles_v1"
+CLASSES = ["people", "mop", "mechanics", "spatula", "rocks", "mower", "goats", "cow"]
+POSITIONS = ["left", "center", "right"]
+SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {"obstacles": {
+        "type": "array", "maxItems": len(CLASSES) * len(POSITIONS),
+        "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "category": {"type": "string", "enum": CLASSES},
+                "count": {"type": "integer", "minimum": 1},
+                "position": {"type": "string", "enum": POSITIONS}},
+            "required": ["category", "count", "position"]}},
     },
-    "required": ["scene_summary", "observations", "task_impact", "uncertainties",
-                 "suggested_action", "reason"],
-    "additionalProperties": False
-}
+    "required": ["obstacles"]}
+SCENE_SCHEMA = SCHEMA
+QUESTION = ("识别农业障碍物，以JSON格式输出obstacles数组。每个元素包含category、count和position。"
+            "position使用left、center或right。相同类别及相同位置的目标合并统计。不要输出额外解释。")
+
+
+def build_prompt(question=QUESTION):
+    return (question + "\n允许的category仅为：" + ", ".join(CLASSES)
+            + "。位置按目标检测框中心的图像横坐标等分为left、center、right，边界1/3归center，2/3归right。"
+              "count为正整数，相同category和position只出现一次；没有可确认目标则输出{\"obstacles\":[]}。"
+              "只输出JSON，不要Markdown或解释，不报告距离、速度、运动状态或可通行结论。")
+
+
+def validate_answer(value):
+    if not isinstance(value, dict) or set(value) != {"obstacles"} or not isinstance(value["obstacles"], list):
+        raise ValueError("仅允许包含obstacles数组的JSON对象")
+    if len(value["obstacles"]) > len(CLASSES) * len(POSITIONS):
+        raise ValueError("obstacles条目超过类别和位置组合数")
+    seen = set()
+    for item in value["obstacles"]:
+        if not isinstance(item, dict) or set(item) != {"category", "count", "position"}:
+            raise ValueError("每项必须且只能包含category、count、position")
+        if item["category"] not in CLASSES or item["position"] not in POSITIONS:
+            raise ValueError("类别或位置不在规定枚举内")
+        if type(item["count"]) is not int or item["count"] < 1:
+            raise ValueError("count必须为正整数")
+        key = (item["category"], item["position"])
+        if key in seen:
+            raise ValueError("相同类别和位置必须合并计数")
+        seen.add(key)
+    return value
+
+
+def strict_json(text):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("JSON存在重复字段: " + key)
+            result[key] = value
+        return result
+
+    def invalid(value):
+        raise ValueError("JSON不允许非有限数: " + value)
+
+    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
+
+
+def parse_answer(text):
+    return validate_answer(strict_json(text))
+
+
+def canonical_answer(value):
+    validate_answer(value)
+    items = sorted(value["obstacles"], key=lambda x: (CLASSES.index(x["category"]), POSITIONS.index(x["position"])))
+    ordered = [{"category": x["category"], "count": x["count"], "position": x["position"]} for x in items]
+    return json.dumps({"obstacles": ordered}, ensure_ascii=False, separators=(",", ":"))
+
+
+def inspect_response(text, done, done_reason):
+    complete = done is True and done_reason == "stop"
+    result = {"json_parse_valid": False, "schema_valid": False,
+              "generation_complete": complete, "prediction": None, "parse_error": None}
+    try:
+        value = strict_json(text)
+        result["json_parse_valid"] = True
+        validate_answer(value)
+        result["schema_valid"] = True
+        if not complete:
+            raise ValueError("生成未完整结束或达到Token上限")
+        result["prediction"] = value
+    except (ValueError, TypeError) as exc:
+        result["parse_error"] = str(exc)
+    return result
 
 
 # ==================================================
@@ -307,19 +382,7 @@ def load_yolo_context(path, image_path):
 
 
 def parse_scene(text):
-    value = json.loads(text)
-    if not isinstance(value, dict) or set(value) != set(SCENE_SCHEMA["required"]):
-        raise ValueError("结构化回答字段不符合约定")
-    for key in ("scene_summary", "task_impact", "reason"):
-        if not isinstance(value[key], str) or not value[key].strip():
-            raise ValueError(f"结构化回答缺少有效文本: {key}")
-    for key, limit in (("observations", 6), ("uncertainties", 5)):
-        if (not isinstance(value[key], list) or len(value[key]) > limit
-                or not all(isinstance(v, str) and v.strip() for v in value[key])):
-            raise ValueError(f"结构化回答列表无效: {key}")
-    if value["suggested_action"] not in SCENE_SCHEMA["properties"]["suggested_action"]["enum"]:
-        raise ValueError("结构化回答包含未允许的建议动作")
-    return value
+    return parse_answer(text)
 
 
 # ==================================================
@@ -440,6 +503,8 @@ def infer_image(image_path, config, prompt, structured=False):
 
         "done_reason": result.get("done_reason"),
 
+        "done": result.get("done"),
+
         "status": "complete" if result.get("done") is True and result.get("done_reason") == "stop"
                   else "incomplete",
 
@@ -512,7 +577,8 @@ def main():
     parser.add_argument("--check", action="store_true", help="只检查图片、服务和模型，不加载推理")
     parser.add_argument("--yolo-json", type=Path, help="同一图片的YOLO detections.json")
     parser.add_argument("--task", default="未提供作业路径、机具宽度、深度或运动状态。", help="当前作业描述")
-    parser.add_argument("--structured", action="store_true", help="生成并校验结构化JSON场景结果")
+    parser.add_argument("--structured", action=argparse.BooleanOptionalAction, default=None,
+                        help="默认Schema约束；--no-structured测试模型自行生成JSON")
     parser.add_argument("--max-tokens", type=int, help="覆盖最大输出Token数")
 
     args = parser.parse_args()
@@ -522,12 +588,13 @@ def main():
 
     # 第二步：读取配置和Prompt
     config = load_config(args.config.expanduser().resolve())
+    structured = config["output"].get("structured", True) if args.structured is None else args.structured
     if args.max_tokens is not None:
         if args.max_tokens <= 0:
             parser.error("--max-tokens须为正数")
         config["inference"]["num_predict"] = args.max_tokens
 
-    prompt = load_prompt()
+    prompt = build_prompt(load_prompt())
 
     # 第三步：确定图片路径
     image_path = resolve_image_path(
@@ -544,11 +611,6 @@ def main():
     if yolo:
         prompt += ("\nYOLO辅助检测（可能存在误检漏检，须结合图像，不能直接照抄）：\n"
                    + json.dumps(yolo["detections"], ensure_ascii=False))
-    if args.structured:
-        prompt += ("\n以JSON代替前述分节回答，不要Markdown。各字段中文简短填写，每项一句。"
-                   "suggested_action只允许observe（继续观察）或request_human_review（请求人工复核）。"
-                   "无深度与路径数据时，不判断已安全可通行，不编造距离或运动状态。JSON Schema：\n"
-                   + json.dumps(SCENE_SCHEMA, ensure_ascii=False))
 
     print("\n" + "=" * 55)
     print("农业机器人视觉语言模型")
@@ -559,18 +621,17 @@ def main():
         image_path,
         config,
         prompt,
-        structured=args.structured
+        structured=structured
     )
     record.update(environment=environment, task=args.task, yolo_context=yolo,
                   advisory_only=True)
-    if args.structured:
-        try:
-            record["scene"] = parse_scene(record["response"])
-        except (ValueError, TypeError) as exc:
-            record.update(status="invalid_output", validation_error=str(exc))
+    record.update(inspect_response(record["response"], record["done"], record["done_reason"]),
+                  output_schema=SCHEMA_VERSION, schema_constrained=structured)
+    if record["prediction"] is None:
+        record.update(status="invalid_output", validation_error=record["parse_error"])
 
     # 第五步：显示回答
-    print("\n========== VLM场景理解结果 ==========")
+    print("\n========== VLM结构化识别结果 ==========")
     print(record["response"])
     if record["status"] != "complete":
         print("注意：回答未通过完整性检查，不能作为有效场景结果。", record.get("validation_error", ""))
