@@ -45,6 +45,7 @@ def test_vendor_launch_selection_without_starting_devices(tmp_path, monkeypatch)
     camera_groups = [action for action in actions if isinstance(action, GroupAction)]
     group = next(g for g in camera_groups if any(isinstance(a, SetParameter) for a in g.get_sub_entities()))
     include = next(a for a in group.get_sub_entities() if isinstance(a, IncludeLaunchDescription))
+    assert dict(include.launch_arguments)['depth_registration'] == 'true'
     description = include.launch_description_source.get_launch_description(context)
     assert description.entities  # XML parsed successfully, no node executed.
     assert 'astro_pro_plus.launch.xml' in str(include.launch_description_source.location)

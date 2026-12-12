@@ -78,7 +78,8 @@ def nodes(context):
         result.append(GroupAction(actions=[SetParameter(name='use_uvc_camera', value=True),
             IncludeLaunchDescription(AnyLaunchDescriptionSource(
             os.path.join(get_package_share_directory('astra_camera'), 'launch', 'astro_pro_plus.launch.xml')),
-            launch_arguments={'enable_color': 'true', 'enable_depth': 'false', 'enable_ir': 'false',
+            launch_arguments={'enable_color': 'true', 'enable_depth': 'true', 'enable_ir': 'false',
+                              'depth_registration': 'true',
                               'product_id': '0',
                               'enable_point_cloud': 'false', 'enable_colored_point_cloud': 'false',
                               'publish_tf': 'false', 'color_width': '640', 'color_height': '480',
