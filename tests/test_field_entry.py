@@ -1,6 +1,5 @@
 """Manual entry selection, native ordering and separate safe approach execution."""
 import copy
-import json
 import math
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from pyproj.enums import TransformDirection
 from agri_base.coordinates import LocalFrame
 from agri_backend.missions import Mission, MissionStore, CoverageParameters
 from agri_path_planning.entry import EntryConnector, parse_entry, validate_entry_metadata
+from agri_path_planning.planning_options import WEIGHTS
 from agri_path_planning.entry_planner import manual_entry_path, contour_entry_path
 from agri_path_planning.optimizer import optimize
 
@@ -85,7 +85,7 @@ def test_smart_search_compares_native_open_route_ends_and_counts_connection_only
     report=result['optimization']
     assert report['state']=='SUCCEEDED' and report['search_complete']
     assert {r['variant'] for r in report['candidates']}=={0,1,2,3}
-    assert report['weights']=={'coverage':.4,'overlap':.25,'length':.2,'turns':.15}
+    assert report['weights']==WEIGHTS
     selected=report['selected'];connection=result['metadata']['entry']
     assert selected['entry_length_m']==pytest.approx(connection['distance_m'])
     assert selected['length_m']==pytest.approx(selected['entry_length_m']+selected['working_length_m'])

@@ -46,6 +46,20 @@ def test_reversed_execution_is_numbered_again_from_new_start():
     assert result['rows'][0] == {'visit':1,'start':{'x':10.,'y':4.},'end':{'x':0.,'y':4.}}
 
 
+def test_native_display_separates_verified_work_rows_from_complete_connections():
+    value = native_saved()
+    before = copy.deepcopy(value)
+    result = path_display(value)
+    segments = result['path_segments']
+    assert [segment['working'] for segment in segments] == [True, False, True, False, True]
+    lengths = {working: sum(LineString([(p['x'], p['y']) for p in segment['points']]).length
+                            for segment in segments if segment['working'] == working)
+               for working in (True, False)}
+    assert lengths == {True: 30., False: 4.}
+    assert value == before
+    assert 'path_segments' not in path_display(saved([(0,0),(1,0)]))
+
+
 def test_polyline_validation_tolerates_sampling_noise_but_keeps_reversal_order():
     assert same_traversal([(0,0),(10,0)],[(0,0),(3,1e-8),(10,0)])
     assert not same_traversal([(0,0),(10,0)],[(0,0),(10,0),(0,0),(10,0)])

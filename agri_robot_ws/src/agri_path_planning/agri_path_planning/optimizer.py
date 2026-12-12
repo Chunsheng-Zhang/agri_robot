@@ -233,7 +233,10 @@ def optimize(field_wkb, parameters, progress=None):
         'curve_type':'POINT_TURN','turn_mode':'POINT_TURN','allow_reverse':False,
         'reverse_execution_supported':True,'search_resolution_m':grid.resolution if grid is not None else resolution,
         'final_resolution_m':grid.resolution if grid is not None else resolution,
-        'selection_scope':'完整比较沿边统一方向、原生整田不分解、BCD/梯形分区独立方向布局；完整保留原生TSP连接和人工入口选择，按覆盖0.40、重复0.25、长度0.20、转弯0.15择优；不保证全局最优。',
+        'selection_scope':('完整比较沿边统一方向、原生整田不分解、BCD/梯形分区独立方向布局。'
+            '完整保留原生TSP连接和人工入口选择。'
+            f'按覆盖{WEIGHTS["coverage"]:.2f}、重复{WEIGHTS["overlap"]:.2f}、长度{WEIGHTS["length"]:.2f}、'
+            f'转弯{WEIGHTS["turns"]:.2f}择优，有限搜索不保证全局最优。'),
         'configuration':{},'elapsed_seconds':monotonic()-start,
         'limitations':['车体按长宽及旋转中心的完整圆包络检查；尺寸须实测，默认值未实车标定。',
             '每次原生TSP调用采用库默认1秒启发式求解；完整执行预定角度不等于穷举全部访问顺序或证明全局最优。',

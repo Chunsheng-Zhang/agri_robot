@@ -104,6 +104,13 @@ class CoverageParameters(SmartPlanningParameters):
     rotation_center_x: float = Field(default=0, ge=-10, le=10)
     rotation_center_y: float = Field(default=0, ge=-10, le=10)
     operation_width: float = Field(default=0.8, ge=0.1, le=20)
+    implement_depth: float = Field(default=0, ge=0, le=20)
+    implement_offset_x: float = Field(default=0, ge=-20, le=20)
+    implement_offset_y: float = Field(default=0, ge=-20, le=20)
+    transit_speed: float = Field(default=0.2, ge=0.01, le=1)
+    point_turn_speed: float = Field(default=0.5, ge=0.01, le=5)
+    hybrid_search: dict = Field(default_factory=dict)
+    generate_decomp: bool = Field(default=False, strict=True)
     evaluation_width: float = Field(default=0, ge=0, le=20)
     quality_resolution: float = Field(default=0.05, ge=0.01, le=0.5)
     min_turning_radius: float = Field(default=1.0, ge=0.05, le=20)
@@ -139,6 +146,9 @@ class CoverageParameters(SmartPlanningParameters):
 
     @model_validator(mode='after')
     def evaluation_parameters(self):
+        from agri_path_planning.planning_options import hybrid_options
+        validated = hybrid_options(self.hybrid_search)
+        self.hybrid_search = {key: validated[key] for key in self.hybrid_search if key in validated}
         if 0 < self.evaluation_width < .1:
             raise ValueError('评价幅宽须为0（沿用作业幅宽）或至少0.1米')
         return self

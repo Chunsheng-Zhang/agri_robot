@@ -100,8 +100,52 @@ def work_row_order(saved):
         return {**unavailable, 'reason': '作业行访问信息无法与当前参考路径核对，未显示序号'}
 
 
+def xy(point):
+    return {'x': point[0], 'y': point[1]}
+
+
+def hybrid_display(planning):
+    """Return unsampled action geometry for the saved plan and static map."""
+    from shapely.geometry import shape
+    from agri_path_planning.coverage_geometry import polygons
+
+    def rings(value):
+        return [[[xy(p) for p in ring.coords] for ring in [polygon.exterior, *polygon.interiors]]
+                for polygon in polygons(shape(value))]
+
+    data = planning['hybrid']
+    return {
+        'safe': rings(data['safe_geometry']),
+        'unreachable': rings(data['unreachable_geometry']),
+        'unreachable_target': rings(data['unreachable_target_lower_bound']),
+        'global_pca': data['global_pca'],
+        'cells': [{'id': cell['id'], 'rings': rings(cell['polygon']), 'pca': cell['pca'],
+                   'work_angle_rad': cell['work_angle_rad']} for cell in data['cells']],
+        'actions': [{'id': item['id'], 'type': item['type'], 'cell_id': item['cell_id'],
+                     'start': xy(item['start']), 'end': xy(item['end']),
+                     'start_yaw': item['start'][2], 'end_yaw': item['end'][2],
+                     'implement_on': item['implement_on'], 'linear_mps': item['linear_mps'],
+                     'angular_radps': item['angular_radps']} for item in planning['actions']],
+    }
+
+
 def path_display(saved):
-    result = work_row_order(saved)
+    planning = saved.get('planning') or {}
+    hybrid = planning.get('policy_version') == 8
+    if hybrid:
+        result = {'state': 'READY', 'rows': [], 'hybrid': hybrid_display(planning)}
+        result['rows'] = [{'visit': i, 'start': action['start'], 'end': action['end']}
+                          for i, action in enumerate((a for a in result['hybrid']['actions'] if a['implement_on']), 1)]
+    else:
+        result = work_row_order(saved)
+        if result['state'] == 'READY':
+            segments = []
+            connections = planning['path_details']['native_route_connections']
+            for row, connection in zip(result['rows'], connections):
+                if len(connection) > 1:
+                    segments.append({'working': False, 'points': [xy(p) for p in connection]})
+                segments.append({'working': True, 'points': [row['start'], row['end']]})
+            result['path_segments'] = segments
     result.update(retracing_state='UNAVAILABLE', retraced_lines=[])
     try:
         from shapely.geometry import LineString
@@ -109,7 +153,10 @@ def path_display(saved):
         from shapely.strtree import STRtree
         vertices = compact([(p['x'], p['y']) for p in saved['points']])
         segments = list(zip(vertices, vertices[1:]))
-        if result['state'] == 'READY':
+        if hybrid:
+            segments = [((a['start']['x'], a['start']['y']), (a['end']['x'], a['end']['y']))
+                        for a in result['hybrid']['actions'] if a['type'] != 'TURN']
+        elif result['state'] == 'READY':
             # Use the verified native vertices, just as the PDF evaluator does.
             # Re-compacting/snap-rounding sampled poses can change collinearity
             # by a grid unit at nearly collinear channel junctions.
@@ -130,8 +177,10 @@ def path_display(saved):
                 return [geometry] if geometry.length > tolerance else []
             return [part for item in getattr(geometry, 'geoms', []) for part in line_parts(item)]
 
+        indexes = {id(line): i for i, line in enumerate(lines)}
         for i, line in enumerate(lines):
-            for j in tree.query(line):
+            for hit in tree.query(line):
+                j = indexes[id(hit)] if hasattr(hit, 'geom_type') else int(hit)
                 if j >= i:
                     continue
                 comparisons += 1
@@ -141,6 +190,14 @@ def path_display(saved):
         merged = unary_union(repeated)
         result.update(retracing_state='READY', retraced_lines=[
             [{'x': x, 'y': y} for x, y in part.coords] for part in line_parts(merged)])
+        classified = ([{'working': a['implement_on'], 'points': [a['start'], a['end']]}
+                       for a in result['hybrid']['actions'] if a['type'] != 'TURN']
+                      if hybrid else result.get('path_segments'))
+        if classified is not None:
+            for working, key in ((True, 'retraced_work_lines'), (False, 'retraced_non_work_lines')):
+                geometry = unary_union([LineString([snap((p['x'], p['y'])) for p in segment['points']])
+                                        for segment in classified if segment['working'] == working])
+                result[key] = [[xy(p) for p in part.coords] for part in line_parts(merged.intersection(geometry))]
     except (ValueError, KeyError, TypeError, IndexError, OverflowError):
         result['retracing_reason'] = '当前路径的重走中心线暂无法完整识别'
     return result

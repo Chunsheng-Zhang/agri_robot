@@ -53,6 +53,12 @@ def read_plan(store, mission, identity, *, allow_pending_save=False):
     from agri_path_planning.entry import parse_entry
     data,points=read_saved_path(plan_file(directory),frame,field,width,bool(p.get('allow_reverse',False)),
         expected_envelope=envelope,expected_entry=parse_entry(mission.get('entry'),frame))
+    planning = data.get('planning') or {}
+    if planning.get('policy_version') == 8:
+        calibrated = {'width_m': p['operation_width'], 'depth_m': p.get('implement_depth', 0.),
+                      'offset_x_m': p.get('implement_offset_x', 0.), 'offset_y_m': p.get('implement_offset_y', 0.)}
+        if planning.get('tool_footprint') != calibrated:
+            raise ValueError('已保存混合路径的有效作业区域与任务配置不一致')
     fingerprint=signature(points)
     if run.get('reference_fingerprint') and fingerprint!=run['reference_fingerprint']:
         raise ValueError('已保存路径指纹与记录不一致，禁止加载')

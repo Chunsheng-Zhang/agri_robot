@@ -26,7 +26,6 @@ from agri_base.coordinates import frame_from_node, finite_positive
 from agri_base.runtime import LATCHED, run, yaw_of
 from .field import load_field, validate_path, validate_native_work_area
 from .contour import plan_contour
-from .optimizer import optimize as optimize_path
 from .saved_path import read_saved_path
 from .curves import CURVES, curve_name
 from .entry import parse_entry
@@ -42,7 +41,8 @@ def optimize_worker(field_wkb, settings, token):
             _WORKER_PROGRESS.put_nowait((token, value))
         except Full:
             pass  # Progress must never block cancellation or planning.
-    return optimize_path(field_wkb, settings, progress=progress)
+    from .hybrid import optimize_hybrid
+    return optimize_hybrid(field_wkb, settings, progress=progress)
 
 
 class CoverageAdapter(Node):
@@ -206,7 +206,7 @@ class CoverageAdapter(Node):
             if contour or smart:
                 self.token += 1
                 self.contour_token = self.token
-                self.state, self.reason = 'PLANNING', '正在搜索作业角度并调用Fields2Cover原生TSP（固定原地转向）' if smart else '正在由内向外生成连续回形路径'
+                self.state, self.reason = 'PLANNING', '正在生成智能覆盖布局并验证原地转向路径' if smart else '正在由内向外生成连续回形路径'
                 self.deadline = monotonic() + self.get_parameter('planning_timeout').value
                 empty = Path(); empty.header.frame_id = 'map'; self.path_pub.publish(empty)
                 self.ensure_worker()
@@ -214,6 +214,11 @@ class CoverageAdapter(Node):
                 if smart:
                     settings=json.loads(self.get_parameter('optimization_config').value)
                     if not isinstance(settings,dict):raise ValueError('智能规划配置必须为对象')
+                    settings.setdefault('quality_resolution', .05)
+                    # The adapter's physical parameters also govern saved-path validation.
+                    for key in ('robot_length', 'robot_width', 'rotation_safety_margin', 'rotation_center_x',
+                                'rotation_center_y', 'operation_width', 'sampling_distance'):
+                        settings[key] = self.get_parameter(key).value
                     settings['entry']=self.entry_reference
                     self.planning_progress={'phase':'INITIALIZING','evaluated_count':0,'feasible_count':0,
                         'stage_completed':0,'stage_total':0,'elapsed_seconds':0.}
@@ -377,8 +382,7 @@ class CoverageAdapter(Node):
                     if (getattr(self,'smart_progress_watchdog',False) and now<=self.deadline
                             and isinstance(elapsed,(int,float)) and math.isfinite(elapsed)
                             and elapsed>getattr(self,'planning_progress_elapsed',-1.)):
-                        # New smart search has no total wall-clock cutoff.
-                        # Keep the existing timeout as a worker inactivity guard.
+                        # The worker owns its search budget. The adapter guards stalled workers.
                         self.deadline=now+self.get_parameter('planning_timeout').value
                         self.planning_progress_elapsed=elapsed
                     self.planning_progress=progress
@@ -406,8 +410,12 @@ class CoverageAdapter(Node):
                     if not all(math.isfinite(sum(p[:3])) and math.hypot(*p[:2])<=self.frame.max_radius for p in points):
                         raise ValueError('回形路径超出统一局部坐标范围')
                     validate_path([p[:2] for p in points],self.polygon,self.get_parameter('robot_width').value)
-                    if value['metadata'].get('turn_mode')=='POINT_TURN':
-                        validate_point_turn_path(points,self.polygon,value['metadata']['rotation_envelope'])
+                    metadata = value['metadata']
+                    if metadata.get('policy_version') == 8:
+                        from .hybrid_geometry import validate_hybrid_path
+                        validate_hybrid_path(points, self.polygon, metadata['rotation_envelope'], metadata['actions'])
+                    elif metadata.get('turn_mode') == 'POINT_TURN':
+                        validate_point_turn_path(points, self.polygon, metadata['rotation_envelope'])
                     _,directions=directed_poses(points)
                     if any(d<0 for d in directions) and not self.get_parameter('allow_reverse').value:
                         raise ValueError('规划包含倒车段，请勾选允许倒车后重新规划')
@@ -425,7 +433,7 @@ class CoverageAdapter(Node):
                     if value.get('optimization') is not None:self.save_optimization(value)
                     self.path_pub.publish(path)
                     self.state='SUCCEEDED'
-                    self.reason=(f'智能规划完成：{value["metadata"]["mode"]}，{len(points)}点' if value.get('optimization') is not None
+                    self.reason=(f'{report["reason"]}，{len(points)}点' if report is not None
                         else f'入口覆盖规划完成：{len(points)}点' if value['metadata'].get('entry') and value['metadata']['mode']!='CONTOUR'
                         else f'连续回形由内向外：{value["metadata"]["ring_count"]}层，{len(points)}点')
                 except Exception as exc:

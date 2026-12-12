@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import LineString
+from shapely.geometry import LineString, shape
 from shapely.ops import unary_union
 
 from .coverage_geometry import AreaGrid, MAX_CELLS, polygons
@@ -76,9 +76,20 @@ def inputs(directory):
             from agri_base.path_geometry import rotation_envelope, validate_point_turn_path
             expected=rotation_envelope(p.get('robot_length',.45),p.get('robot_width',.2),
                 p.get('rotation_safety_margin',.05),p.get('rotation_center_x',0.),p.get('rotation_center_y',0.))
-            if planning.get('rotation_envelope')!=expected or abs(headland-expected['headland_width_m'])>1e-6:
+            hybrid = planning.get('policy_version') == 8
+            if planning.get('rotation_envelope')!=expected or (not hybrid and abs(headland-expected['headland_width_m'])>1e-6):
                 raise ValueError('作业评价的原地转向包络与任务不一致')
-            validate_point_turn_path([(v['x'],v['y'],v['yaw']) for v in saved['points']],field,expected)
+            poses = [(v['x'],v['y'],v['yaw']) for v in saved['points']]
+            if hybrid:
+                from agri_path_planning.hybrid_geometry import validate_hybrid_path
+                validate_hybrid_path(poses, field, expected, planning['actions'])
+                expected_tool = {'width_m': width, 'depth_m': p.get('implement_depth', 0.),
+                                 'offset_x_m': p.get('implement_offset_x', 0.),
+                                 'offset_y_m': p.get('implement_offset_y', 0.)}
+                if planning['tool_footprint'] != expected_tool:
+                    raise ValueError('作业足迹尺寸或偏移与任务参数不一致')
+            else:
+                validate_point_turn_path(poses, field, expected)
         elif p.get('optimization_headland_mode','AUTO')=='AUTO':
             adaptive=planning.get('headland_search') or {}
             if adaptive.get('schema_version')==1:
@@ -183,6 +194,53 @@ def evaluate(field, chunks, width, resolution, headland, grid=None):
     return result, grid, counts
 
 
+def evaluate_hybrid(field, planning, resolution, headland):
+    from agri_path_planning.hybrid_geometry import footprint_metrics, grid_footprints, planned_footprints
+    footprints = planned_footprints(planning)
+    width = planning['tool_footprint']['width_m']
+    interior = shape(planning['hybrid']['body_geometry'])
+    grid = AreaGrid(field, headland, resolution, interior_geometry=interior)
+    coarse = AreaGrid(field, headland, grid.resolution*2, interior_geometry=interior)
+    counts = grid_footprints(grid, footprints)
+    metrics = grid.metrics(counts)
+    fine_grid_metrics = metrics['field'].copy()
+    coarse_metrics = coarse.metrics(grid_footprints(coarse, footprints))
+    covered, repeated, outside = footprint_metrics(field, footprints)
+    exact = {}
+    for key, region in (('field', field), ('interior', grid.interior), ('headland', field.difference(grid.interior))):
+        if region.area <= 1e-10:
+            continue
+        c = covered.intersection(region).area
+        o = repeated.intersection(region).area
+        exact[key] = {'covered_m2': c, 'overlap_m2': o,
+                      'coverage_percent': 100*c/region.area, 'overlap_percent': 100*o/region.area}
+        metrics[key].update(**exact[key], area_m2=region.area, missed_m2=max(0., region.area-c),
+                            miss_percent=max(0., 100-100*c/region.area), single_pass_m2=max(0., c-o),
+                            overlap_of_covered_percent=100*o/c if c else None)
+    result = {'available': True, 'width_m': width, 'requested_resolution_m': resolution,
+              'resolution_m': grid.resolution, 'grid_cells': grid.nx*grid.ny, 'grid_cell_budget': MAX_CELLS,
+              'metrics': metrics, 'exact_vector_metrics': exact,
+              'path': {'observed_length_m': planning['hybrid']['statistics']['work_length_m'],
+                       'chunks': len(footprints)},
+              'sensitivity': {'coarse_resolution_m': coarse.resolution,
+                  'coverage_difference_pp': abs(fine_grid_metrics['coverage_percent']-coarse_metrics['field']['coverage_percent']),
+                  'overlap_difference_pp': abs(fine_grid_metrics['overlap_percent']-coarse_metrics['field']['overlap_percent'])},
+              'vector_check': {**exact['field'], 'outside_field_m2': outside,
+                  'grid_difference_pp': abs(fine_grid_metrics['coverage_percent']-exact['field']['coverage_percent']),
+                  'meaning': '整田指标采用矢量面积；显示网格和累计重复通过面积以格点积分。'},
+              'hybrid_statistics': planning['hybrid']['statistics'],
+              'unreachable_area_lower_bound_m2': planning['hybrid'].get('unreachable_area_lower_bound_m2', 0.)}
+    return result, grid, counts
+
+
+HYBRID_METHOD = {**METHOD, 'version': 2,
+    'footprint': '矩形有效工作区沿机具开启的直线平移，采用车辆坐标系下的有效作业区偏移。',
+    'pass_definition': '同航向连续开启的直行合并为一次扫掠；机具关闭的直行、原地转向和接近段均不计。',
+    'integration': '选优采用矢量交并面积。显示网格和第三次及以后的累计重复采用面积加权取样。',
+    'headland_definition': '内部区使用实际生成的主体几何；固定安全偏移和标称地头宽度另行保存。',
+}
+
+
 def export_grid(directory, name, grid, counts):
     path = directory/'analysis'/f'coverage_quality_{name}_cells.csv'
     temporary = path.with_name('.'+uuid.uuid4().hex+'.csv')
@@ -255,10 +313,13 @@ def planned_quality(directory):
     directory=Path(directory).resolve()
     (directory/'analysis').mkdir(exist_ok=True)
     run,mission,field,points,path,width,resolution,headland=inputs(directory)
-    point_turn=(read_json(path).get('planning') or {}).get('turn_mode')=='POINT_TURN'
-    result,grid,counts=evaluate(field,[points],width,resolution,headland)
+    planning = read_json(path).get('planning') or {}
+    point_turn = planning.get('turn_mode') == 'POINT_TURN'
+    hybrid = planning.get('policy_version') == 8
+    result,grid,counts = (evaluate_hybrid(field, planning, resolution, headland) if hybrid else
+                          evaluate(field,[points],width,resolution,headland))
     result.update(schema_version=1,run_id=run['id'],mission_revision=run['mission_revision'],
-                  generated_at=now(),projection=run['projection'],method=METHOD,
+                  generated_at=now(),projection=run['projection'],method=HYBRID_METHOD if hybrid else METHOD,
                   width_source=('operation_width_effective' if point_turn else
                       'evaluation_width' if mission['parameters'].get('evaluation_width') else 'operation_width_nominal'),
                   sources_sha256=fingerprint([directory/'config/mission.json',path],directory))
@@ -277,7 +338,11 @@ def completed_quality(directory, metrics):
     if not plan or plan.get('sources_sha256')!=current:
         plan=planned_quality(directory)
     chunks,diagnostics,files=tracking_chunks(directory,points)
-    actual,grid,counts=evaluate(field,chunks,width,resolution,headland)
+    hybrid = plan['method']['version'] == 2
+    if hybrid:
+        actual = {'available': False, 'reason': '本轮没有真实机具开关反馈，有效实际覆盖面积未知'}
+    else:
+        actual,grid,counts = evaluate(field,chunks,width,resolution,headland)
     actual['recording']=diagnostics
     if actual['available']:
         export_grid(directory,'actual',grid,counts)
@@ -285,7 +350,7 @@ def completed_quality(directory, metrics):
     import shapely
     result={'schema_version':1,'run_id':run['id'],'generated_at':now(),
             'task_state':metrics['task_state'],'projection':run['projection'],
-            'planned':plan,'actual':actual,'method':METHOD,
+            'planned':plan,'actual':actual,'method':plan['method'],
             'tracking_summary':metrics.get('tracking_assessment',{}),
             'sources_sha256':fingerprint([directory/'config/mission.json',path,*files,
                                          directory/'telemetry/recording.json'],directory),
@@ -301,6 +366,11 @@ def completed_quality(directory, metrics):
                 '一次连续包含只算一次，未测持续停留的重复施药量；各论文重叠分母/计次可不同，跨论文比较前须统一口径。',
                 '两级网格差是敏感性结果，不是统计置信区间；论文须做幅宽/外参标定及多次重复实车实验。',
                 '控制器完成与整田作业完成不同；失败、取消或故障结果只代表本轮已有轨迹。']}
+    if hybrid:
+        result['limitations'] = [
+            '规划面积按模拟机具动作和有效作业矩形计算。实际轨迹有记录，实际机具状态未知。',
+            '预计时间由直行和点转目标速度计算，省略加减速、停稳及抬降机具的机械耗时。',
+            '地图和累计重复使用代表点网格，其精度与矢量选优指标不同。']
     if run.get('planning_strategy') in ('SMART','REUSED'):
         from .optimization_results import summary
         result['optimization']=summary(directory)
@@ -342,7 +412,7 @@ def write_report(directory,mission,result,metrics):
                   f'- {label}粗网格 {f(sensitivity["coarse_resolution_m"])} m；两级覆盖率差 {f(sensitivity["coverage_difference_pp"])} 个百分点，重叠率差 {f(sensitivity["overlap_difference_pp"])} 个百分点。',
                   f'- {label}已连接长度 {f(item["path"]["observed_length_m"])} m，连续片段 {item["path"]["chunks"]} 段。']
         check=item['vector_check']
-        lines += [f'- {label}矢量缓冲并集覆盖率校核：{f(check["coverage_percent"])}%；与网格差 {f(check["grid_difference_pp"])} 个百分点；足迹越出田块及孔洞面积 {f(check["outside_field_m2"])} m²。圆弧按每象限16段近似。']
+        lines += [f'- {label}矢量覆盖率 {f(check["coverage_percent"])}%，与显示网格相差 {f(check["grid_difference_pp"])} 个百分点。足迹越出目标区面积 {f(check["outside_field_m2"])} m²。']
     lines+=['',f'实际轨迹切段/无效行：`{json.dumps(result["actual"].get("recording",{}),ensure_ascii=False)}`。',
             '网格估计不是精确连续几何积分；边界格面积权重精确，但格内覆盖状态取代表点。细窄区域和接近幅宽的间距应进一步减小网格做收敛验证。','',
             '## 跟踪精度与记录质量','',
@@ -398,6 +468,15 @@ def write_report(directory,mission,result,metrics):
                 '- 机具有效幅宽固定，整田分母包含地头并扣除禁入区；每个几何拐角停车后原地对齐。',
                 '- 未评价能耗或作业时间；在本轮候选中择优，不保证全局最优。',
                 '- 完整参数、候选、拒绝原因和代码指纹见 `../paths/optimization.json`。','']
+            if optimization.get('policy') == 'HYBRID_COVERAGE':
+                gaps = optimization.get('edge_gap_rule')
+                boundary_work = (f'补边 {gaps["generated_segments"]} 段。' if gaps
+                                 else f'收边 {selected.get("ring_count")} 圈。')
+                optimization_lines = ['', '## 本轮智能混合规划', '',
+                    f'- 固定安全偏移 {headland.get("rotation_radius_m")} m，几何地头宽度 {selected.get("headland_width_m")} m，{boundary_work}',
+                    f'- 作业 {selected.get("work_length_m")} m，非作业 {selected.get("transit_length_m")} m，停车转向 {selected.get("point_turn_count")} 次，预计时间 {selected.get("estimated_time_s")} s。',
+                    f'- 综合代价 {selected.get("score")}。完整评价 {optimization.get("full_evaluations")} 次，OR-Tools 调用 {optimization.get("ortools_calls")} 次。',
+                    f'- 搜索退出原因 {optimization.get("stop_reason") or "预定流程完成"}，详细预算与拒绝记录见 `../paths/optimization.json`。', '']
             if 'turns' in weights:
                 normal=optimization.get('normalization') or {}
                 basis=selected.get('basis') or {}

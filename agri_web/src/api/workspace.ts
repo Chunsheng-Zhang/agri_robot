@@ -53,6 +53,8 @@ export interface OptimizationCandidate {
   coverage_percent?: number; overlap_percent?: number; fine_coverage_percent?: number; fine_overlap_percent?: number
   length_m?: number; energy_proxy?: number; score?: number; reason?: string; executable?: boolean
   working_length_m?: number; entry_length_m?: number
+  work_length_m?:number; transit_length_m?:number; turn_angle_rad?:number; estimated_time_s?:number
+  ring_count?:number; implement_switch_count?:number; obstacle_supplements?:number
   motion?: {forward_m:number;reverse_m:number;turning_m:number;switches:number;energy_proxy:number}
   headland_search_phase?: 'COARSE' | 'REFINE' | 'NATIVE_LAYOUTS'
   order?: string; swath_count?: number; point_turn_count?: number
@@ -81,6 +83,7 @@ export interface PlanningBasis {
 export interface OptimizationResult {
   schema_version?: number; policy?: string; turn_mode?: string; coverage_objective_enabled?: boolean
   state: string; reason?: string; selected?: OptimizationCandidate; coverage_constraint_enabled?: boolean
+  min_coverage_percent?: number; highest_verified_coverage_percent?: number | null
   candidates: readonly OptimizationCandidate[]; evaluated_count:number; possible_count:number; budget_exhausted?:boolean
   search_complete?:boolean; candidate_limit_enabled?:boolean; search_time_limit_enabled?:boolean
   search_resolution_m:number; final_resolution_m:number; elapsed_seconds:number; selection_scope:string
@@ -89,6 +92,15 @@ export interface OptimizationResult {
   layout_search?: {families:readonly string[];native_angle_step_deg:number;partition_angles_rad:readonly number[];
     native_objectives:readonly string[];native_route_search:readonly string[];family_candidate_counts:Record<string,number>}
   normalization?:{coverage:string;overlap:string;length:string;turns?:string;length_reference_m:number;turn_reference_count?:number}
+  stop_reason?: string | null; full_evaluations?:number; ortools_calls?:number; peak_rss_mb?:number
+  stage_seconds?:Record<string,number>; stage_candidates?:Record<string,number>
+  planner?: string
+  edge_gap_rule?: { width_m: number; length_m: number; min_segment_length_m?: number; qualifying_runs: number; generated_segments: number }
+  skipped_cell_ids?: readonly number[]
+  generate_decomp?: boolean
+  search_budget?:Record<string,number>; global_pca?:{angle_rad:number;significance:number}
+  rejections?:readonly {stage:string;reason:string}[]
+  unreachable_safe_area_m2?:number; unreachable_area_lower_bound_m2?:number
   curve_type?: string; reverse_execution_supported?: boolean; allow_reverse?: boolean
   headland_search?: {schema_version:number;method:string;range_min_m:number;range_max_m:number;
     selected_width_m?:number;initial_widths_m:readonly number[];refinement_widths_m:readonly number[];
@@ -103,6 +115,7 @@ export interface CoverageMap {
   mission_id?: string; mission_revision?: number; frame_id?: string; projection?: Projection
   reference_fingerprint?: string; generated_at?: string; snapshot_age_seconds?: number
   path_order?: CoveragePathOrder
+  planned_implement?: { on: boolean; source: 'PLANNED_SIMULATION'; action_id: number | null } | null
   width_m?: number; resolution_m?: number; extent?: number[]
   inset_polygons?: PathPoint[][][]; inset_distance_m?: number
   field_rings?: PathPoint[][]
@@ -140,6 +153,7 @@ export interface CoverageQuality {
 export interface WorkspaceContext {
   teaching?: {state:string; reason:string; id:string|null; samples:number}
   synthetic?: boolean
+  coverage_optimization_weights?: Record<'coverage' | 'overlap' | 'length' | 'turns', number>
   mode: WorkMode | null; origin: Projection; origin_source: string; config_file: string
   missions: MissionDocument[]; runs: Run[]; active_run: Run | null
   defaults: Record<MissionMode, Record<string, number | string | boolean>>

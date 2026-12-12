@@ -3,6 +3,7 @@
 No ROS imports. API threads only serve snapshots/images. The worker tails the
 formal tracking CSV, sharing the report's footprint and continuity policy.
 """
+import bisect
 import csv
 import hashlib
 import io
@@ -14,7 +15,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from .missions import ROOT, now
 
@@ -62,8 +63,25 @@ class MapState:
         if signature != run.get('reference_fingerprint'):
             raise ValueError('本轮规划路径指纹不一致')
         self.reference, self.width = points, width
-        self.grid = AreaGrid(field,headland,resolution)
-        self.planned, _ = self.grid.visits([points],width)
+        planning = saved.get('planning') or {}
+        self.hybrid = planning.get('policy_version') == 8
+        self.action_ends, self.moving_actions = [], []
+        self.latest_tracking = None
+        if self.hybrid:
+            distance = 0.
+            for action in planning['actions']:
+                if action['type'] != 'TURN':
+                    distance += math.dist(action['start'][:2], action['end'][:2])
+                    self.action_ends.append(distance)
+                    self.moving_actions.append(action)
+        from shapely.geometry import shape
+        interior = shape(planning['hybrid']['body_geometry']) if self.hybrid else None
+        self.grid = AreaGrid(field, headland, resolution, interior_geometry=interior)
+        if self.hybrid:
+            from agri_path_planning.hybrid_geometry import grid_footprints, planned_footprints
+            self.planned = grid_footprints(self.grid, planned_footprints(planning))
+        else:
+            self.planned, _ = self.grid.visits([points],width)
         self.sweep = SweepState(len(self.grid.weights))
         self.track_tail, self.status_tail = Tail(), Tail()
         self.previous = None
@@ -91,10 +109,13 @@ class MapState:
         for line in self.status_tail.lines(self.directory/'telemetry/status.jsonl'):
             try:
                 item = json.loads(line); data = item['data']
-                if (item['topic']=='/tracking/status' and data.get('run_directory')==str(self.directory/'tracks')
-                        and (data.get('state')!='RUNNING' or data.get('phase') not in (None,'TRACKING'))):
+                if item['topic']=='/tracking/status' and data.get('run_directory')==str(self.directory/'tracks'):
                     stamp = float(item['received_ros_ns'])/1e9
-                    if math.isfinite(stamp): self.barriers.append(stamp)
+                    if not math.isfinite(stamp):
+                        continue
+                    self.latest_tracking = (stamp, data)
+                    if data.get('state')!='RUNNING' or data.get('phase') not in (None,'TRACKING'):
+                        self.barriers.append(stamp)
             except (ValueError,KeyError,TypeError):
                 self.invalid += 1
         self.barriers.sort()
@@ -128,7 +149,7 @@ class MapState:
                 self.previous = sample
                 self.samples += 1
             if len(current)>1: chunks.append(current)
-            if chunks: self.grid.visits(chunks,self.width,self.sweep)
+            if chunks and not self.hybrid: self.grid.visits(chunks,self.width,self.sweep)
         # Reconcile provisional live accumulation against the closed report.
         # This also incorporates late status boundaries without rewriting files.
         final_path = self.directory/'analysis/coverage_quality.json'
@@ -165,6 +186,8 @@ class MapState:
         run = json.loads((self.directory/'run.json').read_text())
         status = ('FINAL' if self.final_available else 'NO_DATA' if self.final else 'NOT_STARTED' if run['stage']=='planning'
                   else 'OBSERVED' if self.sweep.segments else 'WAITING_TRACKING')
+        if self.hybrid:
+            status = 'NO_IMPLEMENT_FEEDBACK'
         lines, line = [], []
         for _,x,y,cut in self.trail:
             if cut:
@@ -179,11 +202,29 @@ class MapState:
         planned_version, planned_images = self.textures(self.planned)
         actual_version, actual_images = self.textures(self.sweep.counts)
         return {'meta':{**self.base,'generated_at':now(),
+            **({'planned_implement': self.simulated_implement()} if self.hybrid else {}),
             'sources':{'planned':{'version':planned_version,'status':'PREDICTED'},
                        'actual':{'version':actual_version,'status':status,'samples':self.samples,
                                  'last_stamp':self.previous[0] if self.previous else None,
                                  'splits':self.splits,'invalid_rows':self.invalid,'track_lines':lines}}},
             'images':{'planned':planned_images,'actual':actual_images}}
+
+    def simulated_implement(self):
+        if self.latest_tracking is None:
+            return None
+        stamp, tracking = self.latest_tracking
+        if not 0 <= time()-stamp <= 2.:
+            return None
+        if tracking.get('state') != 'RUNNING' or tracking.get('phase') != 'TRACKING':
+            return {'on': False, 'source': 'PLANNED_SIMULATION', 'action_id': None}
+        distance = tracking.get('progress')
+        if not isinstance(distance, (int,float)) or not math.isfinite(distance):
+            return None
+        index = bisect.bisect_right(self.action_ends, distance)
+        if 0 <= index < len(self.moving_actions):
+            action = self.moving_actions[index]
+            return {'on': action['implement_on'], 'source': 'PLANNED_SIMULATION', 'action_id': action['id']}
+        return {'on': False, 'source': 'PLANNED_SIMULATION', 'action_id': None}
 
     def textures(self, counts):
         import numpy as np

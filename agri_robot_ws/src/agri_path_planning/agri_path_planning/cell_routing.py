@@ -156,7 +156,7 @@ def rows_from_cells(prepared, width, check, coverage_field=None, row_layout=None
     return identify_swaths(prepared, generated, check, layout)
 
 
-def identify_swaths(prepared, generated, check, layout=None):
+def identify_swaths(prepared, generated, check, layout=None, *, allow_empty_cells=False):
     """Assign stable row IDs and enforce the common native routing budgets."""
     import fields2cover as f
     cells, polygons, angle = prepared['cells'], prepared['polygons'], prepared['angle']
@@ -168,7 +168,7 @@ def identify_swaths(prepared, generated, check, layout=None):
     for cell_id in range(generated.size()):
         part = generated[cell_id]
         identified = f.Swaths()
-        if not part.size():
+        if not part.size() and not allow_empty_cells:
             raise ValueError('分解后存在无作业行的分区，拒绝遗漏该分区')
         for i in range(part.size()):
             check()

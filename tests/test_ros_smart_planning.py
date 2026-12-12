@@ -13,6 +13,7 @@ def test_web_smart_planning_success_save_load_failure_and_cancel_without_motion(
     from pyproj.enums import TransformDirection
     from web_test_runtime import SyntheticSystem
     from agri_base.path_geometry import point_turn_indices,rotation_envelope,motion_signature
+    from agri_path_planning.planning_options import WEIGHTS
     system=SyntheticSystem();client=TestClient(system.app)
     def get(route):
         r=client.get(route);assert r.status_code==200,r.text
@@ -41,32 +42,32 @@ def test_web_smart_planning_success_save_load_failure_and_cancel_without_motion(
         mission=create(optimization_min_coverage=100,optimization_patterns='CONTOUR',
                        optimization_headland_min=100,optimization_headland_max=100,
                        optimization_weight_energy=1,optimization_headland_mode='MANUAL',allow_reverse=False)
+        assert mission['parameters']['generate_decomp'] is False
         for key in ('optimization_min_coverage','optimization_patterns','optimization_headland_min',
                     'optimization_weight_energy','optimization_headland_mode','optimization_max_candidates','optimization_time_budget'):
             assert key not in mission['parameters']
-        from std_msgs.msg import String
-        feedback=[]
-        system.bench.create_subscription(String,'/planning/status',lambda message:feedback.append(json.loads(message.data)),10)
         post(f'/api/missions/{mission["id"]}/optimize')
         until(lambda:(get('/api/workspace').get('active_run') or {}).get('state')=='READY')
         until(lambda:((get('/api/workspace').get('active_run') or {}).get('coverage_quality') or {}).get('state')=='SUCCEEDED')
         run=get('/api/workspace')['active_run'];directory=system.workspace.store.run_path(run['id'])
         report=get(f'/api/runs/{run["id"]}/optimization')
-        assert report['state']=='SUCCEEDED' and report['schema_version']==3
+        assert report['state']=='SUCCEEDED' and report['schema_version']==4
         assert system.planner.smart_progress_watchdog
-        assert report['policy']=='POINT_TURN_NATIVE_TSP'
+        assert report['policy']=='HYBRID_COVERAGE'
         assert get('/api/devices')['planning']['request_id']==run['id']
-        assert report['selected']['routing']=='F2C_TSP'
-        assert report['selected']['continuous_cells_required'] is False
-        assert report['selected']['layout_family'] in ('EDGE_GLOBAL','NATIVE_WHOLE_FIELD','NATIVE_PER_CELL')
-        assert report['layout_search']['families']==['EDGE_GLOBAL','NATIVE_WHOLE_FIELD','NATIVE_PER_CELL']
-        assert any(c.get('row_layout',{}).get('policy')=='EDGE_ANCHORED_FIXED_SPACING' for c in report['candidates'] if c.get('row_layout'))
+        assert report['selected']['order']=='SWATH_TSP'
+        assert report['generate_decomp'] is False and report['selected']['decomposition'] == 'NONE'
+        assert report['selected']['ring_count']==0
+        assert report['full_evaluations']==report['ortools_calls']==1
         assert report['turn_mode']=='POINT_TURN' and report['coverage_objective_enabled']
-        assert report['weights']=={'coverage':.4,'overlap':.25,'length':.2,'turns':.15}
-        assert report['search_complete'] and report['evaluated_count']>1
-        assert not report['candidate_limit_enabled'] and not report['search_time_limit_enabled']
-        assert report['configuration']=={}
-        assert any(v['state']=='PLANNING' and (v.get('search_progress') or {}).get('evaluated_count',0)>0 for v in feedback)
+        assert report['coverage_constraint_enabled'] is False
+        assert report['selected']['coverage_percent'] < 95.
+        assert report['weights']==WEIGHTS
+        assert report['search_complete'] and report['evaluated_count']==1
+        assert report['candidate_limit_enabled'] and report['search_time_limit_enabled']
+        assert 'beam_width' not in report['search_budget']
+        assert report['stage_candidates']['NSWATH_ANGLES']==363
+        until(lambda:get('/api/devices')['planning']['search_progress']['phase']=='COMPLETE')
         status=get('/api/devices')['planning']
         assert status['search_progress']['phase']=='COMPLETE'
         assert status['search_progress']['evaluated_count']==report['evaluated_count']
@@ -77,19 +78,19 @@ def test_web_smart_planning_success_save_load_failure_and_cancel_without_motion(
         assert report['projection']==run['projection'] and not report['allow_reverse']
         assert 'energy_model' not in report and report['curve_type']=='POINT_TURN'
         saved=json.loads(next((directory/'paths').glob('coverage_*.json')).read_text())
-        assert saved['planning']['policy_version']==7
-        assert saved['planning']['path_details']['row_layout']==report['selected']['row_layout']
+        assert saved['planning']['policy_version']==8
+        assert saved['planning']['actions'] and saved['planning']['hybrid']['statistics']==report['selected']
         poses=[(p['x'],p['y'],p['yaw']) for p in saved['points']]
         stops=point_turn_indices(poses);assert len(stops)>2
         assert report['selected']['point_turn_count']==len(stops)
         assert report['selected']['score']==pytest.approx(sum(report['selected']['weighted_terms'].values()))
         assert saved['motion_signature']==motion_signature(poses)
-        h=rotation_envelope(.45,.2,.05)['headland_width_m']
-        assert report['selected']['headland_width_m']==h
+        h=report['selected']['headland_width_m']
+        assert h>=rotation_envelope(.45,.2,.05)['headland_width_m']
         assert saved['planning']['rotation_envelope']==rotation_envelope(.45,.2,.05)
         assert not any(saved['is_backward'])
         assert run['coverage_quality']['planned']['effective_headland_width_m']==h
-        assert run['coverage_quality']['planned']['width_m']==1.
+        assert run['coverage_quality']['planned']['width_m']==mission['parameters']['operation_width']
         assert json.loads((directory/'analysis/coverage_quality_plan.json').read_text())['width_source']=='operation_width_effective'
         until(lambda:get(f'/api/runs/{run["id"]}/coverage-map').get('state')=='READY')
         assert get(f'/api/runs/{run["id"]}/coverage-map')['inset_distance_m']==h
@@ -102,7 +103,7 @@ def test_web_smart_planning_success_save_load_failure_and_cancel_without_motion(
         post(route+'/save');assert get(route+'/path')['count']==len(poses)
         loaded=post(route+'/load')['run']
         until(lambda:(get('/api/workspace').get('active_run') or {}).get('state')=='READY')
-        assert loaded['source_plan_id']==run['id'] and loaded['planning_policy']=='POINT_TURN_NATIVE_TSP'
+        assert loaded['source_plan_id']==run['id'] and loaded['planning_policy']=='HYBRID_COVERAGE'
         assert system.planner.smart_progress_watchdog is False
         latest=system.tracker.pending_path
         from agri_base.runtime import yaw_of
@@ -146,9 +147,8 @@ def test_web_smart_planning_success_save_load_failure_and_cancel_without_motion(
         quality_report=execution/'analysis/coverage_quality_report.md'
         until(quality_report.exists,45)
         text=quality_report.read_text()
-        assert '本轮原地转向智能规划' in text and '0.4×' in text and '0.15×N/(N+N0)' in text
-        assert 'Fields2Cover原生TSP/OR-Tools' in text and '不强制返回起点' in text
-        assert '沿边候选绑定方向及半幅宽目标' in text and '不独立搜索偏移' in text
+        assert '本轮智能混合规划' in text and 'OR-Tools' in text
+        assert '有效实际覆盖面积未知' in text
         assert '相对能耗代理：' not in text
         # Huge chassis cannot fit; there is no partial reference to execute.
         mission=create(width=2,height=2,robot_length=10.)

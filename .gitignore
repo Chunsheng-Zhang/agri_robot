@@ -138,6 +138,8 @@ Thumbs.db
 # ============================
 .diagnostics/
 .runtime/
+# Standalone Courseplay reference checkout for offline comparisons.
+/CourseGenerator/
 # Data directory (if contains large/generated files)
 data/*.csv
 data/*.bag

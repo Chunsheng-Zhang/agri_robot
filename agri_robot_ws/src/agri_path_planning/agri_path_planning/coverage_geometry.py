@@ -33,13 +33,14 @@ def polygons(geometry):
 
 
 class AreaGrid:
-    def __init__(self, field, headland_width, requested_resolution):
+    def __init__(self, field, headland_width, requested_resolution, *, interior_geometry=None):
         if not field.is_valid or field.is_empty or field.area <= 0:
             raise ValueError('Invalid evaluation field')
         if not .01 <= requested_resolution <= 10000 or not math.isfinite(requested_resolution):
             raise ValueError('Invalid quality resolution')
         self.field = field
-        self.interior = field.buffer(-headland_width) if headland_width else field
+        self.interior = (interior_geometry if interior_geometry is not None else
+                         field.buffer(-headland_width) if headland_width else field)
         self.x0, self.y0, self.x1, self.y1 = field.bounds
         resolution = requested_resolution
         while True:

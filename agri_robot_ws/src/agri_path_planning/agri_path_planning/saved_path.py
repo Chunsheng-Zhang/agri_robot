@@ -45,7 +45,11 @@ def read_saved_path(filename, frame, polygon, robot_width, allow_reverse=False, 
             raise ValueError('保存路径的原地转向车宽与任务不一致')
         if expected_envelope is not None and envelope!=expected_envelope:
             raise ValueError('保存路径的车辆尺寸/安全余量已改变，请重新规划')
-        validate_point_turn_path(points,polygon,envelope)
+        if planning.get('policy_version') == 8:
+            from .hybrid_geometry import validate_hybrid_path
+            validate_hybrid_path(points, polygon, envelope, planning['actions'])
+        else:
+            validate_point_turn_path(points,polygon,envelope)
         if data.get('motion_signature')!=motion_signature(points):
             raise ValueError('原地转向标记或航向指纹不一致')
     from .entry import validate_entry_metadata

@@ -6,7 +6,7 @@ import type { PathPoint, ReferencePathResponse } from '../../api/robot'
 import type { CoverageMapSource, Preview, Run, EntryPlan } from '../../api/workspace'
 import { useRealtime } from '../../composables/useRealtime'
 import { useCoverageLayers } from '../../composables/useCoverageLayers'
-import { sequenceBands } from './pathSequence'
+import { sequenceBands, sequenceColor } from './pathSequence'
 
 const { robot, devices, safetyFresh, poseFresh } = useRealtime()
 const props = withDefaults(defineProps<{ preview?: Preview | null; showLivePath?: boolean;
@@ -18,7 +18,8 @@ const entryDrag=ref<PathPoint|null>(null)
 let selectingEntry=false
 let frozenProjection:((p:PathPoint)=>PathPoint)|null=null
 const source = ref<CoverageMapSource>('actual')
-const layers = reactive({ inset: true, completed: true, reference: true, remaining: true, overlap: true, forbidden: true })
+const layers = reactive({ inset: true, completed: true, reference: true, work: true, nonWork: true,
+  remaining: true, overlap: true, forbidden: true })
 const showRowOrder = ref(true), showRetraced = ref(true)
 const coverage = useCoverageLayers(() => props.coverageMode && (props.showLivePath || props.savedReference) ? props.coverageRun : null, () => source.value)
 watch(() => props.savedReference, value => { if (value) source.value = 'planned' }, { immediate: true })
@@ -186,6 +187,28 @@ const pathOrder = computed(() => {
   return snapshot?.reference_fingerprint && snapshot.reference_fingerprint === referenceFingerprint.value
     && snapshot.reference_fingerprint === props.coverageRun?.reference_fingerprint ? snapshot.path_order || null : null
 })
+const hybridGeometry = computed(() => pathOrder.value?.hybrid)
+const classifiedPaths = computed(() => {
+  const geometry = hybridGeometry.value
+  const segments = geometry ? geometry.actions.filter(action => action.type !== 'TURN').map(action => ({
+    working: action.implement_on, points: [action.start, action.end],
+  })) : pathOrder.value?.path_segments
+  if (!segments?.length) return null
+  return segments.map((segment, index) => ({
+    working: segment.working, points: polyline(segment.points),
+    color: sequenceColor(index / Math.max(1, segments.length - 1)),
+  }))
+})
+const workBands = computed(() => classifiedPaths.value?.filter(segment => segment.working) || [])
+const nonWorkBands = computed(() => classifiedPaths.value?.filter(segment => !segment.working) || [])
+const pathsVisible = computed(() => classifiedPaths.value ? layers.work || layers.nonWork : layers.reference)
+const showGeometry = ref(false)
+function directionLine(center: [number, number], angle: number, span: number) {
+  return polyline([-1, 1].map(sign => ({
+    x: center[0] + sign * span * Math.cos(angle),
+    y: center[1] + sign * span * Math.sin(angle),
+  })))
+}
 const workRows = computed(() => {
   const value = pathOrder.value
   return value?.state === 'READY' && Array.isArray(value.rows) && value.rows.length <= 1500 && value.rows.every((row, i) =>
@@ -198,8 +221,15 @@ const rowLabels = computed(() => {
     visit: row.visit, ...transform.value!({ x: (row.start.x + row.end.x) / 2, y: (row.start.y + row.end.y) / 2 }),
   }))
 })
-const retracedLines = computed(() => pathOrder.value?.retracing_state === 'READY'
-  ? (pathOrder.value.retraced_lines || []).filter(line => line.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))).map(polyline) : [])
+const retracedLines = computed(() => {
+  const value = pathOrder.value
+  if (value?.retracing_state !== 'READY') return []
+  let lines = value.retraced_lines || []
+  if (classifiedPaths.value && !(layers.work && layers.nonWork)) {
+    lines = layers.work ? value.retraced_work_lines || [] : layers.nonWork ? value.retraced_non_work_lines || [] : []
+  }
+  return lines.filter(line => line.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))).map(polyline)
+})
 const entryMarker=computed(()=>{
   const point=entryDrag.value||props.entryPoint
   return point&&transform.value?transform.value(point):null
@@ -253,7 +283,9 @@ defineExpose({ refreshPath })
     <div v-if="coverageMode" class="layer-switches" aria-label="覆盖地图图层">
       <el-checkbox v-model="layers.inset"><i class="swatch inset" />内缩轮廓</el-checkbox>
       <el-checkbox v-model="layers.completed"><i class="swatch completed" />{{ source === 'actual' ? '已完成作业区域' : '预测作业区域' }}</el-checkbox>
-      <el-checkbox v-model="layers.reference"><i class="swatch reference" />规划作业路径</el-checkbox>
+      <el-checkbox v-model="layers.work" :disabled="!classifiedPaths"><i class="swatch reference" />作业路径</el-checkbox>
+      <el-checkbox v-model="layers.nonWork" :disabled="!classifiedPaths"><i class="swatch non-work" />非作业路径</el-checkbox>
+      <el-checkbox v-if="!classifiedPaths" v-model="layers.reference">参考路径（未分类）</el-checkbox>
       <el-checkbox v-model="layers.remaining"><i class="swatch remaining" />{{ source === 'actual' ? '未完成区域' : '预测漏覆盖区域' }}</el-checkbox>
       <el-checkbox v-model="layers.overlap"><i class="swatch overlap" />{{ source === 'actual' ? '重复覆盖区域' : '预测重复覆盖区域' }}</el-checkbox>
       <el-checkbox v-model="layers.forbidden"><i class="swatch forbidden" />禁入区域</el-checkbox>
@@ -278,20 +310,42 @@ defineExpose({ refreshPath })
         </g>
         <template v-if="!coverageMode || layers.forbidden"><path v-for="(shape, index) in forbiddenPaths" :key="`hole-${index}`" :d="shape" :fill="`url(#${forbiddenId})`" stroke="#6e7c88" stroke-width="1.5" data-layer="forbidden" /></template>
         <template v-if="coverageMode && layers.inset"><path v-for="(shape, index) in insetPaths" :key="`inset-${index}`" :d="shape" fill="none" fill-rule="evenodd" stroke="#8b5cc4" stroke-dasharray="7 4" stroke-width="2" data-layer="inset" /></template>
-        <g v-if="coverageMode && layers.reference" data-layer="reference-sequence">
+        <template v-if="hybridGeometry && layers.inset">
+          <path v-for="(item, i) in hybridGeometry.safe" :key="`safe-${i}`" :d="polygonPath(item)" fill="none" stroke="#424b9e" stroke-dasharray="5 3" />
+          <path v-for="(item, i) in [...hybridGeometry.unreachable, ...hybridGeometry.unreachable_target]" :key="`unreachable-${i}`" :d="polygonPath(item)" fill="#ae455f" fill-opacity=".34" fill-rule="evenodd" stroke="#ae455f"><title>不连通安全区或不可达面积下界</title></path>
+          <g v-if="showGeometry">
+            <polyline :points="directionLine(hybridGeometry.global_pca.centroid, hybridGeometry.global_pca.angle_rad, Math.sqrt(coverageRun?.coverage_quality?.planned?.metrics?.field?.area_m2 || 16)/4)" fill="none" stroke="#643da7" stroke-width="2"><title>全局 PCA</title></polyline>
+            <g v-for="cell in hybridGeometry.cells" :key="`cell-${cell.id}`">
+              <path v-for="(item, i) in cell.rings" :key="i" :d="polygonPath(item)" fill="none" stroke="#3d7c7c" stroke-dasharray="2 3" />
+              <polyline :points="directionLine(cell.pca.centroid, cell.pca.angle_rad, 1)" fill="none" stroke="#643da7" stroke-width="1.5"><title>子区 {{ cell.id+1 }} PCA，显著性 {{ cell.pca.significance.toFixed(3) }}</title></polyline>
+              <polyline v-if="cell.work_angle_rad != null" :points="directionLine(cell.pca.centroid, cell.work_angle_rad, 1)" fill="none" stroke="#169384" stroke-width="2"><title>子区 {{ cell.id+1 }} 作业方向</title></polyline>
+            </g>
+          </g>
+        </template>
+        <g v-if="coverageMode && classifiedPaths" data-layer="reference-sequence">
+          <g v-if="layers.work" data-layer="work-path">
+            <polyline v-for="(band, index) in workBands" :key="index" :points="band.points" fill="none"
+              :stroke="band.color" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" data-layer="reference" />
+          </g>
+          <g v-if="layers.nonWork" data-layer="non-work-path">
+            <polyline v-for="(band, index) in nonWorkBands" :key="index" :points="band.points" fill="none"
+              :stroke="band.color" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round" data-layer="reference" />
+          </g>
+        </g>
+        <g v-else-if="coverageMode && layers.reference" data-layer="reference-sequence">
           <polyline v-for="(band, index) in referenceBands" :key="`sequence-${index}`" :points="band.points"
             fill="none" :stroke="band.color" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" data-layer="reference" />
         </g>
         <polyline v-else :points="!coverageMode ? referenceLine : ''" fill="none" stroke="#25845c" stroke-width="3" stroke-linejoin="round" data-layer="reference" />
         <polyline v-for="(line, index) in trackedLines" :key="`track-${index}`" :points="line" fill="none" :stroke="coverageMode ? '#445665' : '#e59a36'" stroke-width="2" stroke-linejoin="round" />
-        <g v-if="coverageMode && layers.reference && showRetraced" data-layer="retraced">
+        <g v-if="coverageMode && pathsVisible && showRetraced" data-layer="retraced">
           <polyline v-for="(line, index) in retracedLines" :key="`retraced-${index}`" :points="line" fill="none" stroke="#d52d35" stroke-width="4" stroke-linejoin="round"><title>重复经过的中心线路段</title></polyline>
         </g>
-        <g v-if="coverageMode && layers.reference && showRowOrder" data-layer="row-order" pointer-events="none">
+        <g v-if="coverageMode && (classifiedPaths ? layers.work : layers.reference) && showRowOrder" data-layer="row-order" pointer-events="none">
           <text v-for="label in rowLabels" :key="label.visit" :x="label.x" :y="label.y" text-anchor="middle" dominant-baseline="central"
-            class="row-visit-label" :font-size="13 / zoom" :stroke-width="3 / zoom"><title>第{{ label.visit }}条访问的作业行</title>{{ label.visit }}</text>
+            class="row-visit-label" :font-size="13 / zoom" :stroke-width="3 / zoom"><title>第{{ label.visit }}段访问的作业路径</title>{{ label.visit }}</text>
         </g>
-        <g v-if="start && (!coverageMode || layers.reference)">
+        <g v-if="start && (!coverageMode || pathsVisible)">
           <circle :cx="start.x" :cy="start.y" r="6" fill="#25845c" stroke="white" stroke-width="2"><title>路径起点（绿色）</title></circle>
           <text :x="start.x + (start.x > width / 2 ? -10 : 10)" :y="start.y - 10" :text-anchor="start.x > width / 2 ? 'end' : 'start'" class="endpoint-label" fill="#25845c">起点</text>
         </g>
@@ -302,7 +356,7 @@ defineExpose({ refreshPath })
           <circle r="12" fill="transparent"/><path d="M 0 9 L 0 -13 L 13 -13 L 9 -7 L 0 -7" stroke="#873cb2" stroke-width="2" fill="#d9b6ef"/>
           <text x="16" y="-9" class="endpoint-label" fill="#873cb2">入口</text>
         </g>
-        <g v-if="end && (!coverageMode || layers.reference)">
+        <g v-if="end && (!coverageMode || pathsVisible)">
           <circle :cx="end.x" :cy="end.y" r="6" fill="#c65d5d" stroke="white" stroke-width="2"><title>路径终点（红色）</title></circle>
           <text :x="end.x + (end.x > width / 2 ? -10 : 10)" :y="end.y + 20" :text-anchor="end.x > width / 2 ? 'end' : 'start'" class="endpoint-label" fill="#c65d5d">终点</text>
         </g>
@@ -321,9 +375,12 @@ defineExpose({ refreshPath })
       <el-button size="small" plain :loading="pathLoading || coverage.loading.value" @click="refreshPath(); coverage.refresh()"><el-icon><Refresh /></el-icon>刷新</el-button>
       <div><el-button size="small" @click="scale(1.4)">放大</el-button><el-button size="small" @click="scale(1 / 1.4)">缩小</el-button><el-button size="small" @click="resetView">复位视图</el-button></div>
     </div>
-    <div class="legend"><span v-if="coverageMode" class="sequence-legend">行驶顺序：先 <i class="sequence-ramp" /> 后</span><span v-else class="reference">━ 参考路径</span><span v-if="coverageMode" class="retraced-legend">━ 重走路径（红色）</span><span class="path-start">● 起点（绿色）</span><span class="path-end">● 终点（红色）</span><span class="tracked">━ {{ savedReference ? '本记录实际轨迹' : '最近实际轨迹' }}</span><span class="robot">● 当前位置 / 航向</span></div>
-    <p v-if="coverageMode && displayReference.length" class="hint sequence-hint">路径颜色按行驶先后由紫到黄；红线为同一中心线路段重走，{{ pathOrder?.retracing_state === 'READY' ? '已完成识别。' : pathOrder?.retracing_reason || '重走信息准备中。' }}{{ workRows.length ? `作业行按真实访问顺序从1编号，共${workRows.length}行。` : pathOrder?.reason || '作业行访问信息准备中。' }}{{ rowLabels.length < workRows.length ? '当前视图抽稀显示序号，放大可查看更多。' : '' }}序号不包含换行、绕障连接。</p>
-    <p v-if="coverageMode" class="hint">内缩距离 {{ coverageData?.inset_distance_m ?? preview?.inset_distance_m ?? '--' }} m；{{ coverage.imagesLoading.value ? '图层读取中；' : '' }}{{ coverage.stale.value ? '区域快照未及时更新；' : '' }}{{ coverageData?.state === 'PENDING' ? '作业区域准备中；' : '' }}实际区域按本轮正式跟踪轨迹和评价幅宽累计，假设机具开启；接近、对齐和空档不涂为已完成。尚无轨迹时红色表示尚未记录作业。约2秒刷新，结束报告为最终核对口径。</p>
+    <div class="legend"><span v-if="coverageMode" class="sequence-legend">行驶顺序：先 <i class="sequence-ramp" /> 后</span><span v-else class="reference">━ 参考路径</span><template v-if="coverageMode && classifiedPaths"><span>━ 作业路径</span><span>┄ 非作业路径</span></template><span v-if="coverageMode" class="retraced-legend">━ 重走路径（红色）</span><span class="path-start">● 起点（绿色）</span><span class="path-end">● 终点（红色）</span><span class="tracked">━ {{ savedReference ? '本记录实际轨迹' : '最近实际轨迹' }}</span><span class="robot">● 当前位置 / 航向</span></div>
+    <div v-if="hybridGeometry" class="hint">
+      <el-checkbox v-model="showGeometry">显示 PCA 与分区方向</el-checkbox>
+    </div>
+    <p v-if="coverageMode && displayReference.length" class="hint sequence-hint">路径颜色按行驶先后由紫到黄；红线为同一中心线路段重走，{{ pathOrder?.retracing_state === 'READY' ? '已完成识别。' : pathOrder?.retracing_reason || '重走信息准备中。' }}{{ workRows.length ? `作业路径按实际访问顺序从1编号，共${workRows.length}段。` : pathOrder?.reason || '作业行访问信息准备中。' }}{{ rowLabels.length < workRows.length ? '当前视图抽稀显示序号，放大可查看更多。' : '' }}序号不包含换行、绕障连接。</p>
+    <p v-if="coverageMode" class="hint">内缩距离 {{ coverageData?.inset_distance_m ?? preview?.inset_distance_m ?? '--' }} m；{{ coverage.imagesLoading.value ? '图层读取中；' : '' }}{{ coverage.stale.value ? '区域快照未及时更新；' : '' }}{{ coverageData?.state === 'PENDING' ? '作业区域准备中；' : '' }}{{ hybridGeometry ? '实际轨迹单独显示；实际有效覆盖等待机具反馈。切换至规划查看预测覆盖。' : '实际区域按正式跟踪轨迹和评价幅宽估算，假设机具开启。' }}</p>
     <p class="hint">路径查询：{{ pathUpdatedAt || '--' }}；{{ poseFresh ? '位姿实时更新' : '位姿过期，当前位置已隐藏' }}。历史轨迹保留用于对照。</p>
   </el-card>
 </template>
@@ -348,6 +405,7 @@ defineExpose({ refreshPath })
 .swatch { display: inline-block; width: 15px; height: 10px; margin-right: 5px; border-radius: 2px; }
 .swatch.inset { height: 0; border-top: 2px dashed #8b5cc4; }
 .swatch.completed { background: #48a368; }.swatch.reference { height: 3px; background: linear-gradient(90deg,#440154,#21918c,#fde725); }
+.swatch.non-work { height: 0; border-top: 2px dashed #687685; }
 .swatch.remaining { background: #dc6262; }.swatch.overlap { background: #ef9d30; }
 .swatch.forbidden { background: repeating-linear-gradient(135deg, #d5dbe0 0 3px, #84919b 3px 4px); }
 .planned { color: #1c71d8; }

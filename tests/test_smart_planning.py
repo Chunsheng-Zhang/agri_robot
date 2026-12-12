@@ -2,12 +2,13 @@
 import copy
 import json
 import math
+from pathlib import Path
 from threading import Event
 import pytest
 from shapely.geometry import box, Polygon, LineString
 from agri_path_planning import contour
 from agri_path_planning.contour import Builder
-from agri_path_planning.optimizer import optimize, score, pca_angle
+from agri_path_planning.optimizer import optimize, score
 from agri_path_planning.planning_options import options, WEIGHTS
 from agri_path_planning.turn_library import NativeTurns, energy
 from agri_base.path_geometry import rotation_envelope, directed_poses, point_turn_indices, validate_point_turn_path
@@ -43,12 +44,27 @@ def test_legacy_strategy_fields_are_discarded_and_input_is_not_rewritten():
 
 
 def test_fixed_score_rewards_coverage_and_penalizes_overlap_and_total_length():
-    assert WEIGHTS=={'coverage':.4,'overlap':.25,'length':.2,'turns':.15}
-    assert score(100,0,100,100)==pytest.approx(.1)
+    assert set(WEIGHTS)=={'coverage','overlap','length','turns'}
+    assert sum(WEIGHTS.values())==pytest.approx(1.)
+    assert score(100,0,100,100)==pytest.approx(WEIGHTS['length']/2)
     assert score(90,0,100,100)>score(100,0,100,100)
     assert score(100,10,100,100)>score(100,0,100,100)
     assert score(100,0,120,100)>score(100,0,100,100)
     assert score(50,50,1e9,100)<1
+
+
+def test_workspace_exposes_the_planners_current_weights(tmp_path):
+    from agri_backend.missions import MissionStore
+    from agri_backend.workspace import Workspace
+
+    store = MissionStore(tmp_path)
+    store.config_path = Path(__file__).resolve().parents[1] / 'agri_robot_ws/src/agri_bringup/config/system.yaml'
+    workspace = Workspace(lambda: None, lambda: {}, store=store)
+    try:
+        weights = workspace.context()['coverage_optimization_weights']
+        assert weights == WEIGHTS and weights is not WEIGHTS
+    finally:
+        workspace.coverage_maps.close(wait=True)
 
 
 def test_plan_has_one_geometry_model_explicit_turns_and_minimum_score(planned):
@@ -275,7 +291,7 @@ def test_new_report_uses_archived_four_objectives_turn_definition_and_boundary_b
     run['reference_fingerprint']=signature([(p['x'],p['y']) for p in points]);store.save_run(run)
     report={'schema_version':3,'strategy':'SMART','state':'SUCCEEDED','frame_id':'map','projection':origin,
         'reference_fingerprint':run['reference_fingerprint'],'turn_mode':'POINT_TURN','policy':'POINT_TURN_NATIVE_TSP',
-        'weights':dict(WEIGHTS),'normalization':{'turn_reference_count':12.},
+        'weights':{'coverage':.4,'overlap':.25,'length':.2,'turns':.15},'normalization':{'turn_reference_count':12.},
         'selected':{'order':'F2C_TSP','headland_width_m':1.,'length_m':6.,'point_turn_count':4,
             'basis':{'kind':'EDGE','ring':'OUTER','ring_index':0,'edge_index':1},
             'row_layout':{'policy':'EDGE_ANCHORED_FIXED_SPACING','supplement':'NONE','supplement_level_count':0},

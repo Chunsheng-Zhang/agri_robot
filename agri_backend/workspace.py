@@ -2,6 +2,7 @@
 import hashlib
 import asyncio
 import json
+import math
 import tempfile
 import zipfile
 import logging
@@ -22,6 +23,7 @@ from .coverage_quality_jobs import PlanQualityJobs, snapshot as quality_snapshot
 from .coverage_map import CoverageMaps
 from .saved_plans import SavedPlans, read_plan
 from agri_base.modes import WORK_MODES, MODE_SOURCE, AUTONOMOUS_SOURCES, WorkMode
+from agri_path_planning.planning_options import WEIGHTS
 from .missions import controller_metadata
 
 
@@ -215,6 +217,7 @@ class Workspace:
         for mission in missions:
             if mission['mode']=='coverage':mission['coverage_plans']=plans.get(mission['id'],[])
         return {'origin': origin, 'origin_source': source, 'defaults': self.store.defaults(),
+                'coverage_optimization_weights': dict(WEIGHTS),
                 'synthetic': getattr(self, 'synthetic', False),
                 'missions': missions, 'runs': self.store.list_runs(), 'active_run': active or None,
                 'config_file': str(self.store.config_path),
@@ -258,7 +261,7 @@ class Workspace:
             run['coverage_quality_version'] = 1
             run['plan_save_required'] = True
             run['planning_strategy'] = 'SMART' if optimized else 'MANUAL'
-            if optimized:run['planning_policy']='POINT_TURN_NATIVE_TSP'
+            if optimized:run['planning_policy']='HYBRID_COVERAGE'
             self.store.save_run(run)
             directory = self.store.run_path(run['id'])
             boundary = directory / 'config/field.json'
@@ -278,7 +281,17 @@ class Workspace:
                 if optimized:
                     settings={k:p[k] for k in ('operation_width','robot_width','robot_length',
                         'rotation_safety_margin','rotation_center_x','rotation_center_y',
-                        'sampling_distance','quality_resolution')}
+                        'sampling_distance','quality_resolution','implement_depth','implement_offset_x',
+                        'implement_offset_y','transit_speed','point_turn_speed','speed','max_angular','hybrid_search',
+                        'generate_decomp')}
+                    current = self.robot_snapshot()
+                    stamp = current.get('last_odom_monotonic')
+                    pose = tuple(current.get(k) for k in ('position_x', 'position_y', 'heading'))
+                    if (not mission.get('entry') and isinstance(stamp, (int, float))
+                            and 0 <= monotonic()-stamp <= 1.
+                            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pose)):
+                        settings['start_pose'] = [*pose[:2], math.radians(pose[2])]
+                    settings['field_id'] = identity
                     gateway.parameters('coverage_adapter',{'optimization_config':json.dumps(settings,allow_nan=False)})
                 gateway.parameters('coverage_adapter', {**{k: p[k] for k in (
                     'robot_width','robot_length','rotation_safety_margin','rotation_center_x','rotation_center_y',
@@ -384,7 +397,7 @@ class Workspace:
                     run.get('reference_fingerprint') != data.get('reference_fingerprint'))):
                     raise HTTPException(409, '请先为当前任务成功规划，修改任务/模式/参考路径后须重新规划')
                 directory = self.store.run_path(run['id'])
-                if p.get('allow_reverse',False) or run.get('planning_policy') in ('POINT_TURN_ANGLE','POINT_TURN_NATIVE_TSP'):
+                if p.get('allow_reverse',False) or run.get('planning_policy') in ('POINT_TURN_ANGLE','POINT_TURN_NATIVE_TSP','HYBRID_COVERAGE'):
                     from agri_base.path_geometry import motion_signature
                     files=list((directory/'paths').glob('coverage_*.json'))
                     if len(files)!=1:raise HTTPException(409,'缺少唯一的带方向覆盖路径，请重新规划')
@@ -475,7 +488,6 @@ def install_routes(app, require_bridge, robot_snapshot):
     def map_to_wgs84(data: MapCoordinate):
         from .missions import LocalFrame
         from pyproj.enums import TransformDirection
-        import math
         origin,_=workspace.origin()
         if data.projection!=origin:
             raise HTTPException(409,'地图固定原点已改变，请刷新后重新选择入口')

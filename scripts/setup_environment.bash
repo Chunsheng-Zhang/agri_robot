@@ -21,8 +21,18 @@ for agri_underlay in \
     source "$agri_underlay"
   fi
 done
-# Fields2Cover's bundled OR-Tools is not installed into its overlay lib directory.
+# Fields2Cover is a plain CMake package, so its colcon local setup does not add
+# its library directory.  Prefer this workspace's library over an unrelated
+# system /usr/local build: opennav_coverage is built against this ABI.
 # Keep this process-local so no system linker configuration needs changing.
+agri_f2c_lib="$AGRI_PROJECT_ROOT/open_navigation_ws/install/fields2cover/lib"
+if [[ -f "$agri_f2c_lib/libFields2Cover.so" ]]; then
+  case ":${LD_LIBRARY_PATH:-}:" in
+    *":$agri_f2c_lib:"*) ;;
+    *) export LD_LIBRARY_PATH="$agri_f2c_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+  esac
+fi
+# Fields2Cover's bundled OR-Tools is not installed into its overlay lib directory.
 agri_ortools_lib="$AGRI_PROJECT_ROOT/open_navigation_ws/build/fields2cover/_deps/ortools-src/lib"
 if [[ -f "$agri_ortools_lib/libortools.so.9" ]]; then
   case ":${LD_LIBRARY_PATH:-}:" in
@@ -30,6 +40,14 @@ if [[ -f "$agri_ortools_lib/libortools.so.9" ]]; then
     *) export LD_LIBRARY_PATH="$agri_ortools_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
   esac
 fi
+agri_f2c_python="$AGRI_PROJECT_ROOT/open_navigation_ws/install/fields2cover/lib/python3.10/site-packages"
+if [[ -f "$agri_f2c_python/fields2cover.py" ]]; then
+  case ":${PYTHONPATH:-}:" in
+    *":$agri_f2c_python:"*) ;;
+    *) export PYTHONPATH="$agri_f2c_python${PYTHONPATH:+:$PYTHONPATH}" ;;
+  esac
+fi
+unset agri_f2c_python
 export ROS_LOG_DIR="${ROS_LOG_DIR:-$AGRI_PROJECT_ROOT/.runtime/ros}"
 export PYTHONDONTWRITEBYTECODE=1
-unset agri_underlay agri_vendor agri_vendor_setup agri_ortools_lib
+unset agri_underlay agri_vendor agri_vendor_setup agri_f2c_lib agri_ortools_lib
