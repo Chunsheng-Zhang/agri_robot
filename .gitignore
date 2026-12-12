@@ -259,7 +259,8 @@ __pycache__/
 # YOLO运行产物
 /agri_vision/yolo/runs/
 
-# VLM推理结果、下载权重和本地缓存（源码、提示词、配置保留）。
+# VLM下载的第三方依赖、推理结果、权重和缓存；项目源码、提示词、配置保留。
+/agri_vision/vlm/packages/
 /agri_vision/vlm/runs/
 /agri_vision/vlm/weights/
 /agri_vision/vlm/cache/
