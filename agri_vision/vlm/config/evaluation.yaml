@@ -1,0 +1,19 @@
+model: qwen3-vl:2b-instruct
+
+api_url: http://127.0.0.1:11434
+timeout: 600
+
+split: val  # 继承已有YOLO验证集；调参使用val，test留作最后评估。
+limit: 10   # 0为全量；非0优先覆盖稀有类，每个来源组只选一图。
+seed: 42
+
+keep_alive: 0
+structured: true  # API Schema约束；--no-structured评估模型自行遵循JSON格式的能力。
+
+options:
+  temperature: 0
+  num_ctx: 4096
+  num_predict: 512
+  seed: 42
+
+run_name: qwen3vl2b_val_smoke
