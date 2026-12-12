@@ -1,4 +1,4 @@
-// Offline tests of the real preview state machine; no network or real camera.
+// Offline tests of the RGB-D preview's request and display lifecycle.
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const fs = require('node:fs')
@@ -8,16 +8,24 @@ const deps = [path.join(root, 'agri_web')]
 const ts = require(require.resolve('typescript', { paths: deps }))
 const vue = require(require.resolve('vue', { paths: deps }))
 const flush = () => new Promise(setImmediate)
+
 function deferred() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-const jpeg = () => ({ ok: true, blob: async () => new Blob(['synthetic JPEG'], { type: 'image/jpeg' }) })
+function response(withDepth = true, source = 'raw', status = withDepth ? 'ready' : 'unmatched') {
+  const parts = withDepth ? ['RGB', 'depth'] : ['RGB']
+  const headers = new Headers({ 'X-RGB-Bytes': '3', 'X-RGB-Source': source, 'X-Depth-Status': status })
+  if (withDepth) headers.set('X-Depth-Distance-M', '0.823')
+  return { ok: true, status: 200, headers,
+    blob: async () => new Blob(parts, { type: 'application/octet-stream' }) }
+}
 
-function preview() {
-  const mounted = [], before = [], unmounted = [], events = {}, timers = new Map()
-  const frames = [], revoked = [], metadata = [], blobs = []
+function fixture({ waitForDecode = false, waitForLease = false } = {}) {
+  const mounted = [], unmounted = [], events = {}, timers = new Map()
+  const requests = [], revoked = [], blobs = [], decodes = []
+  const starts = [], stopped = []
   let nextTimer = 0
   const doc = { visibilityState: 'visible', addEventListener: (name, fn) => { events[name] = fn },
     removeEventListener: name => { delete events[name] } }
@@ -26,119 +34,218 @@ function preview() {
     static createObjectURL(blob) { blobs.push(blob); return `blob:preview-${blobs.length}` }
     static revokeObjectURL(url) { revoked.push(url) }
   }
+  class PreviewImage {
+    decode() {
+      if (!waitForDecode) return Promise.resolve()
+      const pending = deferred()
+      decodes.push({ ...pending, src: this.src })
+      return pending.promise
+    }
+  }
   const source = fs.readFileSync(path.join(root, 'agri_web/src/composables/useCameraPreview.ts'), 'utf8')
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const modules = {
-    vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => before.push(fn), onUnmounted: fn => unmounted.push(fn) },
-    '../api/robot': { getCameraStream: async () => {
-      metadata.push(1)
-      return { stream_url: '/video/stream?topic=/camera/color/image_raw&type=mjpeg&quality=70' }
-    } },
+    vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounted.push(fn),
+      onUnmounted: fn => unmounted.push(fn) },
+    '../api/robot': {
+      cameraRgbdPreviewUrl: (mode, lease) => `/api/camera/rgbd-preview?mode=${mode}${lease ? `&lease=${lease}` : ''}`,
+      startCameraYoloPreview: () => {
+        const start = deferred()
+        starts.push(start)
+        if (!waitForLease) start.resolve({ lease: `lease-${starts.length}` })
+        return start.promise
+      },
+      stopCameraYoloPreview: async lease => { stopped.push(lease) },
+    },
     './useRealtime': { useRealtime: () => ({ devices, isFresh: value => value !== null && value !== undefined }) },
   }
   const api = new Function('require', 'exports', 'document', 'window', 'URL', 'fetch', 'setTimeout', 'clearTimeout', `${code}; return exports`)(
     name => { assert.ok(Object.hasOwn(modules, name)); return modules[name] }, {}, doc,
-    { location: { origin: 'http://synthetic.invalid' } }, PreviewURL,
-    (url, options) => { const p = deferred(); frames.push({ ...p, url, options }); return p.promise },
+    { Image: PreviewImage }, PreviewURL,
+    (url, options) => { const pending = deferred(); requests.push({ ...pending, url, options }); return pending.promise },
     (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer }, id => timers.delete(id))
-  const state = api.useCameraPreview()
-  return { state, frames, revoked, metadata, doc, events, devices, timers,
-    mount: () => mounted.forEach(fn => fn()),
-    unmount: () => { before.forEach(fn => fn()); unmounted.forEach(fn => fn()) },
+  return { state: api.useCameraPreview(), requests, revoked, blobs, decodes, doc, events, devices, timers, starts, stopped,
+    mount: () => mounted.forEach(fn => fn()), unmount: () => unmounted.forEach(fn => fn()),
     run: ms => {
-      const entry = [...timers].find(([, t]) => t.ms === ms)
+      const entry = [...timers].find(([,t]) => t.ms === ms)
       assert.ok(entry, `No ${ms} ms timer`)
       timers.delete(entry[0]); entry[1].fn()
     } }
 }
 
-test('preview is opt-in, including after mounting and visibility changes', async () => {
-  const p = preview(); p.mount()
-  p.doc.visibilityState = 'hidden'; p.events.visibilitychange()
-  p.doc.visibilityState = 'visible'; p.events.visibilitychange()
-  await flush()
-  assert.equal(p.state.enabled.value, false)
-  assert.equal(p.frames.length, 0)
-  assert.equal(p.metadata.length, 0)
-  p.unmount()
-})
-test('uses a small single JPEG request, preserves ROS slashes, and schedules after completion', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
-  assert.equal(p.frames.length, 1)
-  const f = p.frames[0], url = new URL(f.url)
-  assert.equal(url.pathname, '/video/snapshot')
-  assert.equal(url.searchParams.get('width'), '320')
-  assert.equal(url.searchParams.get('height'), '240')
-  assert.equal(url.searchParams.get('quality'), '40')
-  assert.ok(f.url.includes('topic=/camera/color/image_raw'))
-  assert.equal(f.options.cache, 'no-store')
-  assert.ok(![...p.timers.values()].some(t => t.ms === 500))
-  f.resolve(jpeg()); await flush()
-  assert.equal(p.state.imageUrl.value, 'blob:preview-1')
-  p.run(500); await flush()
-  assert.equal(p.frames.length, 2)
-  assert.ok(![...p.timers.values()].some(t => t.ms === 500))
-  p.frames[1].resolve(jpeg()); await flush()
-  assert.deepEqual(p.revoked, ['blob:preview-1'])
+test('preview is opt-in and pauses both images on hide or disconnect', async () => {
+  const p = fixture(); p.mount()
+  assert.equal(p.requests.length, 0)
   p.state.toggle()
-  assert.equal(p.state.imageUrl.value, '')
-  assert.deepEqual(p.revoked, ['blob:preview-1', 'blob:preview-2'])
-  assert.equal(p.timers.size, 0)
-  p.unmount()
-})
-test('pause aborts pending frame; a late response cannot replace a new session image', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
-  const old = p.frames[0]
-  p.state.toggle(); assert.equal(old.options.signal.aborted, true)
-  p.state.toggle(); await flush()
-  p.frames[1].resolve(jpeg()); await flush()
-  const image = p.state.imageUrl.value
-  old.resolve(jpeg()); await flush()
-  assert.equal(p.state.imageUrl.value, image)
-  assert.equal(p.frames.length, 2)
-  p.unmount()
-})
-test('hidden/offline panels cancel images and only an enabled visible panel resumes', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
+  assert.equal(p.requests.length, 1)
   p.doc.visibilityState = 'hidden'; p.events.visibilitychange()
-  assert.equal(p.frames[0].options.signal.aborted, true)
+  assert.equal(p.requests[0].options.signal.aborted, true)
   assert.equal(p.timers.size, 0)
-  p.doc.visibilityState = 'visible'; p.events.visibilitychange(); await flush()
-  assert.equal(p.frames.length, 2)
+  p.doc.visibilityState = 'visible'; p.events.visibilitychange()
+  assert.equal(p.requests.length, 2)
   p.devices.value.camera.connected = false
-  assert.equal(p.frames[1].options.signal.aborted, true)
-  p.state.toggle() // Pause while disconnected.
-  p.devices.value.camera.connected = true; await flush()
-  assert.equal(p.frames.length, 2)
+  assert.equal(p.requests[1].options.signal.aborted, true)
   p.unmount()
 })
-test('unmount aborts downloads and drops late results without rescheduling', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
-  p.unmount(); assert.equal(p.frames[0].options.signal.aborted, true)
-  p.frames[0].resolve(jpeg()); await flush()
-  assert.equal(p.state.imageUrl.value, '')
+
+test('one request delivers and displays both decoded images and the matching distance together', async () => {
+  const p = fixture({ waitForDecode: true }); p.mount(); p.state.toggle()
+  assert.equal(p.requests[0].url, '/api/camera/rgbd-preview?mode=raw')
+  assert.equal(p.requests[0].options.cache, 'no-store')
+  p.requests[0].resolve(response()); await flush()
+  assert.equal(await p.blobs[0].text(), 'RGB')
+  assert.equal(await p.blobs[1].text(), 'depth')
+  p.decodes[0].resolve(); await flush()
+  assert.equal(p.state.preview.value.rgbUrl, '')
+  assert.equal(p.state.preview.value.depthUrl, '')
+  p.decodes[1].resolve(); await flush()
+  assert.deepEqual(p.state.preview.value, {
+    rgbUrl: 'blob:preview-1', rgbSource: 'raw', depthUrl: 'blob:preview-2', depthHeld: false,
+    distance: 0.823, status: 'ready', yoloStatus: '',
+  })
+  p.run(500)
+  assert.equal(p.requests.length, 2)
+  assert.ok(![...p.timers.values()].some(t => t.ms === 500))
+  p.unmount()
+  assert.deepEqual(p.revoked, ['blob:preview-1','blob:preview-2'])
+})
+
+test('short matching gaps retain the old depth image without its distance, then restore a new pair', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  p.requests[0].resolve(response()); await flush()
+  p.run(500)
+  p.requests[1].resolve(response(false)); await flush()
+  assert.deepEqual(p.state.preview.value, {
+    rgbUrl: 'blob:preview-3', rgbSource: 'raw', depthUrl: 'blob:preview-2', depthHeld: true,
+    distance: null, status: 'unmatched', yoloStatus: '',
+  })
+  assert.deepEqual(p.revoked, ['blob:preview-1'])
+  p.run(500)
+  p.requests[2].resolve(response()); await flush()
+  assert.equal(p.state.preview.value.depthUrl, 'blob:preview-5')
+  assert.equal(p.state.preview.value.depthHeld, false)
+  assert.equal(p.state.preview.value.distance, 0.823)
+  assert.deepEqual(p.revoked, ['blob:preview-1', 'blob:preview-3', 'blob:preview-2'])
+  assert.ok(![...p.timers.values()].some(timer => timer.ms === 1500))
+  p.unmount()
+})
+
+test('repeated matching gaps do not extend the hold or stop the RGB image updating', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  p.requests[0].resolve(response()); await flush()
+  p.run(500)
+  p.requests[1].resolve(response(false)); await flush()
+  const holdTimer = [...p.timers].find(([, timer]) => timer.ms === 1500)[0]
+  p.run(500)
+  p.requests[2].resolve(response(false)); await flush()
+  assert.ok(p.timers.has(holdTimer))
+  assert.equal(p.state.preview.value.depthUrl, 'blob:preview-2')
+  assert.equal(p.state.preview.value.rgbUrl, 'blob:preview-4')
+  p.run(1500)
+  assert.equal(p.state.preview.value.depthUrl, '')
+  assert.equal(p.state.preview.value.depthHeld, false)
+  assert.equal(p.state.preview.value.rgbUrl, 'blob:preview-4')
+  assert.equal(p.state.preview.value.status, 'unmatched')
+  p.run(500)
+  p.requests[3].resolve(response(false)); await flush()
+  assert.equal(p.state.preview.value.depthUrl, '')
+  assert.equal(p.revoked.filter(url => url === 'blob:preview-2').length, 1)
+  p.unmount()
+})
+
+test('unaligned depth and pausing a held preview clear the previous image', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  p.requests[0].resolve(response()); await flush()
+  p.run(500)
+  p.requests[1].resolve(response(false, 'raw', 'unaligned')); await flush()
+  assert.equal(p.state.preview.value.depthUrl, '')
+  p.run(500)
+  p.requests[2].resolve(response()); await flush()
+  p.run(500)
+  p.requests[3].resolve(response(false)); await flush()
+  assert.equal(p.state.preview.value.depthHeld, true)
+  p.state.toggle()
+  assert.equal(p.state.preview.value.depthUrl, '')
+  assert.equal(p.state.preview.value.depthHeld, false)
+  assert.equal(p.timers.size, 0)
+  p.unmount()
+})
+
+test('a late response cannot repaint a paused or unmounted pair', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  const old = p.requests[0]
+  p.state.toggle()
+  assert.equal(old.options.signal.aborted, true)
+  p.state.toggle()
+  p.requests[1].resolve(response(false)); await flush()
+  old.resolve(response()); await flush()
+  assert.equal(p.state.preview.value.depthUrl, '')
+  assert.equal(p.state.preview.value.distance, null)
+  p.unmount()
+  assert.equal(p.state.preview.value.rgbUrl, '')
   assert.equal(p.timers.size, 0)
   assert.equal(p.events.visibilitychange, undefined)
 })
-test('HTTP and invalid-image failures clear old frames and back off for two seconds', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
-  p.frames[0].resolve({ ok: false, status: 503 }); await flush()
-  assert.match(p.state.error.value, /503/)
-  assert.equal(p.frames.length, 1)
-  p.run(2000); await flush()
-  p.frames[1].resolve({ ok: true, blob: async () => new Blob(['html'], { type: 'text/html' }) }); await flush()
-  assert.match(p.state.error.value, /JPEG/)
-  assert.equal(p.state.imageUrl.value, '')
+
+test('switching RGB mode clears the old pair and updates the fallback when YOLO frames arrive', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  const old = p.requests[0]
+  p.state.mode.value = 'yolo'
+  await flush()
+  assert.equal(old.options.signal.aborted, true)
+  assert.equal(p.requests[1].url, '/api/camera/rgbd-preview?mode=yolo&lease=lease-1')
+  assert.equal(p.state.preview.value.rgbUrl, '')
+  assert.equal(p.state.preview.value.depthUrl, '')
+  p.requests[1].resolve(response(true, 'yolo-waiting')); await flush()
+  old.resolve(response()); await flush()
+  assert.equal(p.state.preview.value.rgbSource, 'yolo-waiting')
+  assert.ok(p.state.preview.value.depthUrl)
+  p.run(500)
+  p.requests[2].resolve(response(true, 'yolo')); await flush()
+  assert.equal(p.state.preview.value.rgbSource, 'yolo')
+  assert.equal(p.state.preview.value.distance, 0.823)
+  p.state.mode.value = 'raw'
+  assert.deepEqual(p.stopped, ['lease-1'])
+  assert.equal(p.requests[3].url, '/api/camera/rgbd-preview?mode=raw')
+  assert.equal(p.state.preview.value.depthUrl, '')
   p.unmount()
 })
-test('stalled snapshot aborts at 1.5 seconds instead of accumulating more requests', async () => {
-  const p = preview(); p.mount(); p.state.toggle(); await flush()
-  p.frames[0].options.signal.addEventListener('abort', () => p.frames[0].reject(new Error('aborted')))
+
+test('selecting YOLO starts a paused preview and abandons a late startup after switching to raw', async () => {
+  const p = fixture({ waitForLease: true }); p.mount()
+  p.state.mode.value = 'yolo'
+  assert.equal(p.state.active.value, true)
+  assert.equal(p.starts.length, 1)
+  p.state.mode.value = 'raw'
+  p.starts[0].resolve({ lease: 'expired-view' }); await flush()
+  assert.deepEqual(p.stopped, ['expired-view'])
+  assert.equal(p.requests.length, 1)
+  assert.match(p.requests[0].url, /mode=raw$/)
+  p.unmount()
+})
+
+test('a disconnected session recovers and hiding the tab releases its replacement', async () => {
+  const p = fixture(); p.mount(); p.state.mode.value = 'yolo'; await flush()
+  p.requests[0].resolve({ ok: false, status: 409 }); await flush()
+  assert.deepEqual(p.stopped, ['lease-1'])
+  p.run(500); await flush()
+  assert.match(p.requests[1].url, /lease=lease-2$/)
+  p.doc.visibilityState = 'hidden'; p.events.visibilitychange()
+  assert.deepEqual(p.stopped, ['lease-1', 'lease-2'])
+  assert.equal(p.requests[1].options.signal.aborted, true)
+  p.unmount()
+})
+
+test('failed and stalled requests clear the pair and back off', async () => {
+  const p = fixture(); p.mount(); p.state.toggle()
+  p.requests[0].resolve({ ok: false, status: 503 }); await flush()
+  assert.match(p.state.error.value, /503/)
+  p.run(2000)
+  p.requests[1].options.signal.addEventListener('abort', () => p.requests[1].reject(new Error('aborted')))
   p.run(1500); await flush()
-  assert.match(p.state.error.value, /画面请求超时/)
-  assert.equal(p.frames.length, 1)
-  assert.ok([...p.timers.values()].some(t => t.ms === 2000))
+  assert.match(p.state.error.value, /超时/)
+  assert.equal(p.state.preview.value.distance, null)
   p.unmount()
 })

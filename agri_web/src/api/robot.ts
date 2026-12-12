@@ -1,4 +1,4 @@
-import { apiRequest } from './http'
+import { apiRequest, apiUrl } from './http'
 import type { WorkMode } from './workspace'
 
 export interface PathPoint {
@@ -171,4 +171,20 @@ export function emergencyStop(active: boolean): Promise<{ success: boolean; mess
 
 export function getCameraStream(): Promise<{ stream_url: string }> {
   return apiRequest('/api/camera/stream-info')
+}
+
+export type CameraPreviewMode = 'raw' | 'yolo'
+
+export function cameraRgbdPreviewUrl(mode: CameraPreviewMode, lease: string | null): string {
+  const query = new URLSearchParams({ mode })
+  if (lease) query.set('lease', lease)
+  return apiUrl(`/api/camera/rgbd-preview?${query}`)
+}
+
+export function startCameraYoloPreview(): Promise<{ lease: string }> {
+  return apiRequest('/api/camera/yolo-preview', { method: 'POST' })
+}
+
+export function stopCameraYoloPreview(lease: string): Promise<Response> {
+  return fetch(apiUrl(`/api/camera/yolo-preview/${encodeURIComponent(lease)}`), { method: 'DELETE', keepalive: true })
 }

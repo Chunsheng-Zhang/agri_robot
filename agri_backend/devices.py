@@ -8,6 +8,7 @@ from pydantic import BaseModel, StrictBool
 from collections import deque
 from threading import Event, Lock
 from time import monotonic
+from typing import Literal
 from urllib.parse import urlencode
 
 
@@ -183,6 +184,7 @@ def service_call(node, name, active=None):
 
 def install_routes(app, require_bridge):
     from fastapi import APIRouter, HTTPException
+    from fastapi.responses import Response
     router = APIRouter()
 
     @router.get('/api/devices')
@@ -206,6 +208,64 @@ def install_routes(app, require_bridge):
         # percent-encoded slashes make it close the stream without a JPEG.
         query = urlencode({'topic': topic, 'type': 'mjpeg', 'quality': 70, 'width': 640, 'height': 480}, safe='/')
         return {'stream_url': f'{base}/stream?{query}', 'camera': device_cache.snapshot()['camera']}
+
+    def camera_preview():
+        bridge = getattr(app.state, 'ros_bridge', None)
+        return getattr(bridge.node, 'depth_preview', None) if bridge and bridge.started else None
+
+    @router.post('/api/camera/yolo-preview', status_code=201)
+    def start_yolo_preview():
+        preview = camera_preview()
+        if preview is None:
+            raise HTTPException(503, 'ROS 相机预览不可用')
+        return {'lease': preview.yolo.acquire()}
+
+    @router.delete('/api/camera/yolo-preview/{lease}', status_code=204)
+    def stop_yolo_preview(lease: str):
+        preview = camera_preview()
+        if preview is not None:
+            preview.yolo.release(lease)
+        return Response(status_code=204)
+
+    @router.get('/api/camera/depth-preview')
+    def depth_preview():
+        preview = camera_preview()
+        image, status, distance = preview.snapshot() if preview else (None, 'unavailable', None)
+        headers = {
+            'Cache-Control': 'no-store',
+            'Access-Control-Expose-Headers': 'X-Depth-Status, X-Depth-Distance-M',
+            'X-Depth-Status': status,
+        }
+        if distance is not None:
+            headers['X-Depth-Distance-M'] = f'{distance:.3f}'
+        if image is None:
+            return Response(status_code=204, headers=headers)
+        return Response(image, media_type='image/jpeg', headers=headers)
+
+    @router.get('/api/camera/rgbd-preview')
+    def rgbd_preview(mode: Literal['raw', 'yolo'] = 'raw', lease: str | None = None):
+        preview = camera_preview()
+        if mode == 'yolo' and lease is not None and (preview is None or not preview.yolo.renew(lease)):
+            raise HTTPException(409, 'YOLO 预览会话已结束')
+        if preview:
+            color, depth, status, distance, source = preview.paired_snapshot(mode)
+        else:
+            color, depth, status, distance, source = None, None, 'unavailable', None, 'raw'
+        headers = {
+            'Cache-Control': 'no-store',
+            'Access-Control-Expose-Headers': 'X-RGB-Bytes, X-RGB-Source, X-Depth-Status, X-Depth-Distance-M, X-YOLO-Status',
+            'X-RGB-Source': source,
+            'X-Depth-Status': status,
+        }
+        if mode == 'yolo' and lease is not None:
+            headers['X-YOLO-Status'] = 'ready' if source == 'yolo' else preview.yolo.status()
+        if color is None:
+            return Response(status_code=204, headers=headers)
+        # The body is the RGB JPEG followed by the optional paired depth JPEG.
+        headers['X-RGB-Bytes'] = str(len(color))
+        if distance is not None:
+            headers['X-Depth-Distance-M'] = f'{distance:.3f}'
+        return Response(color + (depth or b''), media_type='application/octet-stream', headers=headers)
 
     @router.post('/api/robot/obstacle-stop/reset')
     def reset_obstacle():

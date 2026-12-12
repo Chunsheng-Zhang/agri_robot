@@ -493,6 +493,7 @@ class RosBridge:
         self.node = None
         self.executor = None
         self.thread = None
+        self.camera_worker = None
 
         self.started = False
         self.error = ROS_IMPORT_ERROR
@@ -511,6 +512,12 @@ class RosBridge:
 
             # 创建桥接节点。
             self.node = RobotStatusNode()
+            try:
+                from agri_backend.camera_depth import CameraPreviewWorker
+                self.camera_worker = CameraPreviewWorker()
+                self.node.depth_preview = self.camera_worker.preview
+            except Exception as exc:
+                self.node.get_logger().warning(f'相机预览未启动：{exc}')
 
             # 创建执行器并添加节点。
             self.executor = SingleThreadedExecutor()
@@ -531,6 +538,7 @@ class RosBridge:
         except Exception as exc:
             self.error = str(exc)
             self.started = False
+            self.stop_camera_preview()
 
             if self.node is not None:
                 try:
@@ -551,6 +559,8 @@ class RosBridge:
 
         if not ROS_AVAILABLE:
             return
+
+        self.stop_camera_preview()
 
         if self.executor is not None:
             try:
@@ -577,6 +587,11 @@ class RosBridge:
                 rclpy.shutdown()
             except Exception:
                 pass
+
+    def stop_camera_preview(self):
+        if self.camera_worker is not None:
+            self.camera_worker.close()
+            self.camera_worker = None
 
 
 # ============================================================
